@@ -1,1 +1,53 @@
-<h1>Test works</h1>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My Movie Recommender</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- LOGIN SCREEN -->
+  <div id="login-screen" class="screen">
+    <h1>🎬 My Movie Recommender</h1>
+    <div class="box">
+      <input id="email" type="email" placeholder="Email">
+      <input id="password" type="password" placeholder="Password (6+ characters)">
+      <button id="signin-btn">Sign In</button>
+      <button id="signup-btn" class="secondary">Create Account</button>
+      <p id="login-msg" class="msg"></p>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="app-screen" class="screen hidden">
+    <header>
+      <h1>🎬 My Movie Recommender</h1>
+      <button id="logout-btn" class="secondary">Log Out</button>
+    </header>
+
+    <nav>
+      <button class="tab active" data-tab="rate">Rate</button>
+      <button class="tab" data-tab="watched">My List</button>
+      <button class="tab" data-tab="recs-watched">Similar to Watched</button>
+      <button class="tab" data-tab="recs-new">Not Watched Yet</button>
+    </nav>
+
+    <div class="filters">
+      <select id="filter-type">
+        <option value="all">All (Movies + Series)</option>
+        <option value="movie">Movies only</option>
+        <option value="series">Series only</option>
+      </select>
+    </div>
+
+    <div id="grid" class="grid"></div>
+  </div>
+
+  <!-- Firebase libraries (loaded from Google) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
