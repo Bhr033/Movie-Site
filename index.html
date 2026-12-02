@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- LOGIN SCREEN -->
+  <!-- SIGN IN -->
   <div id="login-screen" class="screen">
     <h1>🎬 My Movie Recommender</h1>
     <div class="box">
@@ -27,13 +27,15 @@
     </header>
 
     <nav>
-      <button class="tab active" data-tab="rate">Rate</button>
-      <button class="tab" data-tab="watched">My List</button>
-      <button class="tab" data-tab="recs-watched">Similar to Watched</button>
-      <button class="tab" data-tab="recs-new">Not Watched Yet</button>
+      <button class="tab active" data-tab="review">Review</button>
+      <button class="tab" data-tab="watched">Watched</button>
+      <button class="tab" data-tab="notwatched">Not Watched</button>
+      <button class="tab" data-tab="recs-new">Recommended (Unseen)</button>
+      <button class="tab" data-tab="recs-list">Recommended (From Not Watched)</button>
+      <button class="tab" data-tab="add">Search &amp; Add</button>
     </nav>
 
-    <div class="filters">
+    <div class="filters" id="filters">
       <select id="filter-type">
         <option value="all">All (Movies + Series)</option>
         <option value="movie">Movies only</option>
@@ -41,13 +43,14 @@
       </select>
     </div>
 
-    <div id="grid" class="grid"></div>
+    <div id="grid"></div>
   </div>
 
-  <!-- Firebase libraries (loaded from Google) -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="config.js"></script>
+  <script src="titles.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
