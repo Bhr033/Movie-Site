@@ -7,7 +7,7 @@ const db = firebase.firestore();
 let user = null;
 // status: { imdbID: "watched" | "notwatched" }   ratings: { imdbID: 1-5 }
 // meta: small saved copy of each reviewed title, so it never disappears from your lists
-let state = { status: {}, ratings: {}, custom: [], meta: {} };
+let state = { status: {}, ratings: {}, custom: [], meta: {}, fr: { order: [], done: [] } };
 let catalog = [];
 let currentTab = "review";
 let filter = "all";
@@ -25,7 +25,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
 const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${name}"/></svg>`;
 
 const TAB_INFO = {
-  "review":     "Lined up by your taste: English, Tamil, Telugu and Hindi first, with at least half from 2016 onwards. More load automatically, so it never ends.",
+  "review":     "Rate a title 4 or 5 stars and its whole franchise comes next. Otherwise: your taste first, English/Tamil/Telugu/Hindi priority, half from 2016 onwards.",
   "watched":    "Everything you've rated. Tap the stars to change a rating.",
   "notwatched": "Titles you haven't seen yet: your personal shortlist.",
   "recs-new":   "Brand-new titles you haven't reviewed yet, ranked by your taste.",
@@ -85,6 +85,7 @@ async function loadState() {
     state.ratings = d.ratings || {};
     state.custom = d.custom || [];
     state.meta = d.meta || {};
+    state.fr = (d.fr && Array.isArray(d.fr.order)) ? { order: d.fr.order, done: d.fr.done || [] } : { order: [], done: [] };
   } catch (e) {
     toast("Could not load saved data - check the Firestore rules");
   }
@@ -160,6 +161,7 @@ async function loadCatalog() {
   const results = await Promise.all(ids.map(async (id) =>
     readCache(id) || state.meta[id] || await fetchTitle(id)));
   catalog = results.filter(Boolean);
+  seedFranchises();      // titles you already rated 4-5 stars start their franchise
 }
 
 // ---------- LANGUAGE PRIORITY ----------
@@ -178,7 +180,17 @@ const RECENT_FROM = 2016;
 const RECENT_SHARE = 0.49;
 const startYear = (it) => parseInt(String(it.year || "").slice(0, 4), 10) || 0;   // series: "2019-2023" -> 2019
 const isRecent = (it) => startYear(it) >= RECENT_FROM;
-let reviewShown = { recent: 0, total: 0 };   // what you have actually been shown this visit
+// Rules for every set of 34:  17+ released after 2015,  5+ Tamil/Telugu/Hindi,  max 3 before 2000.
+const NEED_RECENT = Math.ceil(RECENT_SHARE * BATCH);   // 17
+const NEED_TTH = 5;
+const MAX_OLD = 3;
+const OLD_BEFORE = 2000;
+const OTHER_SLOTS = 8;                                  // max slots for other-Indian / international titles
+const isOldYear = (y) => y > 0 && y < OLD_BEFORE;
+const isOld = (it) => isOldYear(startYear(it));
+const isTTH = (it) => (it.langs && it.langs.length ? it.langs : [it.lang || ""])
+  .some(l => ["tamil", "telugu", "hindi"].includes(String(l).toLowerCase()));
+let win = { total: 0, recent: 0, tth: 0, old: 0 };      // what you have been shown in the current set of 34
 
 function langTier(item) {
   const langs = (item.langs && item.langs.length ? item.langs : [item.lang || ""]).map(l => l.toLowerCase());
@@ -241,30 +253,66 @@ function pickSeed() {
   return pick(SEEDS_WORLD);
 }
 
+// Pick the 34 for a set, obeying the rules (best taste-match first inside each rule).
+function selectBatch(sorted, wantTTH) {
+  const chosen = [], ids = new Set();
+  let nOld = 0, nOther = 0;
+  const can = (it) => !ids.has(it.id)
+    && !(isOld(it) && nOld >= MAX_OLD)
+    && !(langTier(it) !== 1 && nOther >= OTHER_SLOTS);
+  const add = (it) => { chosen.push(it); ids.add(it.id); if (isOld(it)) nOld++; if (langTier(it) !== 1) nOther++; };
+  const count = (f) => chosen.filter(f).length;
+  if (wantTTH) {                                           // 1) five Tamil / Telugu / Hindi (recent ones first)
+    const t = sorted.filter(isTTH);
+    for (const it of [...t.filter(isRecent), ...t.filter(i => !isRecent(i))]) {
+      if (count(isTTH) >= NEED_TTH) break;
+      if (can(it)) add(it);
+    }
+  }
+  for (const it of sorted) {                               // 2) 17 released after 2015
+    if (count(isRecent) >= NEED_RECENT) break;
+    if (isRecent(it) && can(it)) add(it);
+  }
+  for (const it of sorted) {                               // 3) fill up to 34 (max 3 older than 2000)
+    if (chosen.length >= BATCH) break;
+    if (can(it)) add(it);
+  }
+  return ranked(chosen);
+}
+
 async function fetchMoreTitles(want) {
   if (discover.loading) return 0;
   discover.loading = true;
   const known = new Set([...catalog.map(c => c.id), ...Object.keys(state.status)]);
   const typeOk = (it) => want === "all" || it.type === want;
   const types = want === "movie" ? ["movie"] : want === "series" ? ["series"] : ["movie", "movie", "series"];
+  const wantTTH = want !== "series";
   discover.pool = discover.pool.filter(it => !known.has(it.id));
-  const TARGET = BATCH + 16;                  // gather a few extra so the best 34 can be chosen
+  const TARGET = BATCH + 16;                  // gather extras so the best 34 can be chosen
   let rounds = 0;
   try {
-    const RECENT_MIN = Math.ceil(RECENT_SHARE * BATCH);        // 17
-    const poolOk = () => discover.pool.filter(typeOk).length >= TARGET
-      && discover.pool.filter(it => typeOk(it) && isRecent(it)).length >= RECENT_MIN + 4;
-    while (!poolOk() && rounds++ < 120 && !omdbLimitHit) {
+    const poolOk = () => {
+      const p = discover.pool.filter(typeOk);
+      return p.length >= TARGET
+        && p.filter(isRecent).length >= NEED_RECENT + 4
+        && p.filter(it => !isOld(it)).length >= BATCH - MAX_OLD + 3
+        && (!wantTTH || p.filter(isTTH).length >= NEED_TTH + 3);
+    };
+    const thisYear = new Date().getFullYear();
+    while (!poolOk() && rounds++ < 90 && !omdbLimitHit) {
       const term = pickSeed(), type = pick(types), page = 1 + Math.floor(Math.random() * 4);
-      const year = Math.random() < 0.5 ? RECENT_FROM + Math.floor(Math.random() * (new Date().getFullYear() - RECENT_FROM + 1)) : 0;
+      const year = Math.random() < 0.65 ? RECENT_FROM + Math.floor(Math.random() * (thisYear - RECENT_FROM + 1)) : 0;
       const key = `${term}|${type}|${page}|${year}`;
       if (discover.usedSearch.has(key)) continue;
       discover.usedSearch.add(key);
       let d;
       try { d = await omdb(year ? { s: term, type, page, y: year } : { s: term, type, page }); } catch (e) { continue; }
       if (d.Response !== "True") continue;
+      const oldInPool = discover.pool.filter(isOld).length;
       const cands = d.Search.filter(x => x.Poster && x.Poster !== "N/A"
-        && !known.has(x.imdbID) && !discover.tried.has(x.imdbID));
+        && !known.has(x.imdbID) && !discover.tried.has(x.imdbID)
+        // pre-2000 titles are capped at 3 per set, so don't waste requests on lots of them
+        && (!isOldYear(startYear({ year: x.Year })) || oldInPool < MAX_OLD + 3));
       cands.forEach(x => discover.tried.add(x.imdbID));
       const details = await Promise.all(cands.map(x => fetchTitle(x.imdbID)));
       for (const it of details) {
@@ -275,30 +323,7 @@ async function fetchMoreTitles(want) {
   } finally {
     discover.loading = false;
   }
-  // choose the best matches for your taste; the rest wait in the pool for next time
-  // Each set: mostly English/Tamil/Telugu/Hindi, with up to 8 slots kept for the best
-  // other-Indian-language and top-class international titles.
-  const sorted = ranked(discover.pool.filter(typeOk));
-  const main = sorted.filter(i => langTier(i) === 1);
-  const other = sorted.filter(i => langTier(i) !== 1);
-  const OTHER_SLOTS = 8;
-  const otherPick = other.slice(0, OTHER_SLOTS);
-  const mainPick = main.slice(0, BATCH - otherPick.length);
-  const extra = other.slice(OTHER_SLOTS, OTHER_SLOTS + (BATCH - otherPick.length - mainPick.length));
-  let chosen = ranked([...mainPick, ...otherPick, ...extra]);
-  // make sure at least 49% (17 of 34) are 2016 or newer: swap in the best recent titles
-  const RECENT_NEED = Math.ceil(RECENT_SHARE * BATCH);
-  const lack = RECENT_NEED - chosen.filter(isRecent).length;
-  if (lack > 0) {
-    const taken = new Set(chosen.map(i => i.id));
-    const addRecent = sorted.filter(i => isRecent(i) && !taken.has(i.id)).slice(0, lack);
-    let drop = addRecent.length;
-    for (let k = chosen.length - 1; k >= 0 && drop > 0; k--) {
-      if (!isRecent(chosen[k])) { chosen.splice(k, 1); drop--; }      // drop the weakest older ones
-    }
-    chosen = ranked([...chosen, ...addRecent]);
-  }
-  const top = chosen;
+  const top = selectBatch(ranked(discover.pool.filter(typeOk)), wantTTH);
   const ids = new Set(top.map(i => i.id));
   discover.pool = discover.pool.filter(i => !ids.has(i.id));
   catalog.push(...top);
@@ -308,6 +333,142 @@ async function fetchMoreTitles(want) {
 function refill() {
   if (discover.loading || discover.dry || omdbLimitHit) return;
   fetchMoreTitles(filter).then(() => { if (currentTab === "review") render(); });
+}
+
+// ---------- FRANCHISES: "liked it? then give me the whole collection" ----------
+// Rate a title 4 or 5 stars and Review shows the rest of its franchise (oldest first),
+// ignoring every other rule, until all of it is reviewed. Then the next liked franchise.
+const FR = (typeof FRANCHISES === "undefined") ? [] : FRANCHISES;
+const norm = (t) => String(t || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").replace(/\band\b/g, " ").replace(/\s+/g, " ").trim();
+const frMembers = {};      // key -> loaded list of titles
+const frLoading = {};
+const frFailed = {};
+
+function franchiseOf(item) {
+  const n = norm(item.title), y = startYear(item);
+  for (const f of FR) {
+    if (f.titles.some(t => norm(t[0]) === n && (!y || Math.abs(t[1] - y) <= 1))) return "f:" + f.name;
+    if ((f.kw || []).some(k => (" " + n + " ").includes(" " + norm(k) + " "))) return "f:" + f.name;
+  }
+  return "a:" + item.id;            // not in the lists: find sequels / same cast + genre instead
+}
+function frLabel(key) {
+  if (key.startsWith("f:")) return key.slice(2);
+  const it = catalog.find(c => c.id === key.slice(2));
+  return it ? "more like " + it.title : "similar titles";
+}
+// called when you give 4-5 stars: this franchise jumps to the front of the line
+function likeTrigger(id) {
+  const item = catalog.find(c => c.id === id);
+  if (!item) return null;
+  const key = franchiseOf(item);
+  if (state.fr.done.includes(key)) return null;
+  state.fr.order = state.fr.order.filter(k => k !== key);
+  state.fr.order.unshift(key);
+  return key;
+}
+// titles you rated 4-5 stars before this update also start their franchise
+function seedFranchises() {
+  const liked = catalog.filter(c => state.status[c.id] === "watched" && (state.ratings[c.id] || 0) >= 4)
+    .sort((a, b) => (state.ratings[b.id] || 0) - (state.ratings[a.id] || 0));
+  liked.forEach(c => {
+    const key = franchiseOf(c);
+    if (!state.fr.order.includes(key) && !state.fr.done.includes(key)) state.fr.order.push(key);
+  });
+}
+
+async function lookupTitle(t, y, type) {
+  const ck = "omdbt_" + norm(t) + "_" + y;
+  let id = null;
+  try { id = localStorage.getItem(ck); } catch (e) { /* ignore */ }
+  if (id) { const it = await fetchTitle(id); if (it) return it; }
+  try {
+    const d = await omdb({ t, y, type: type || "movie" });
+    if (d.Response !== "True") return null;
+    const a = norm(t), b = norm(d.Title);
+    if (!(a === b || a.includes(b) || b.includes(a))) return null;      // wrong match, ignore
+    const it = shape(d);
+    writeCache(it.id, it);
+    try { localStorage.setItem(ck, it.id); } catch (e) { /* ignore */ }
+    return it;
+  } catch (e) { return null; }
+}
+async function loadCurated(name) {
+  const f = FR.find(x => x.name === name);
+  if (!f) return [];
+  const out = new Map();
+  for (let i = 0; i < f.titles.length && !omdbLimitHit; i += 6) {
+    const chunk = f.titles.slice(i, i + 6);
+    const got = await Promise.all(chunk.map(t => lookupTitle(t[0], t[1], t[2])));
+    got.filter(Boolean).forEach(it => out.set(it.id, it));
+  }
+  catalog.forEach(c => { if (franchiseOf(c) === "f:" + name) out.set(c.id, c); });   // anything else already known
+  return [...out.values()];
+}
+const baseName = (title) => title.split(/[:\u2013\-]/)[0]
+  .replace(/\b(part|chapter|vol\.?|volume|season)\s*\w+$/i, "").replace(/\s+(\d+|[ivx]+)$/i, "").trim();
+async function loadAuto(id) {
+  const known = catalog.find(c => c.id === id);
+  const seed = (await fetchTitle(id)) || known;
+  if (!seed) return [];
+  const out = new Map();
+  const base = baseName(seed.title);
+  // 1) sequels / same-name titles
+  if (base.replace(/[^a-z]/gi, "").length >= 5) {
+    for (const page of [1, 2]) {
+      let d;
+      try { d = await omdb({ s: base, page }); } catch (e) { break; }
+      if (d.Response !== "True") break;
+      const hits = d.Search.filter(x => (x.Type === "movie" || x.Type === "series") && x.imdbID !== id
+        && (" " + norm(x.Title) + " ").startsWith(" " + norm(base) + " "));
+      const items = await Promise.all(hits.slice(0, 10).map(x => fetchTitle(x.imdbID)));
+      items.filter(Boolean).forEach(it => out.set(it.id, it));
+      if (d.Search.length < 10) break;
+    }
+  }
+  // 2) same lead cast AND same genre, from titles we already know about
+  const leads = (seed.cast || "").split(",").map(x => x.trim()).filter(Boolean).slice(0, 2);
+  const genres = (seed.genre || "").split(",").map(x => x.trim()).filter(Boolean);
+  if (leads.length) {
+    [...catalog, ...discover.pool].forEach(x => {
+      if (x.id === id || out.size >= 14) return;
+      if (leads.some(a => (x.cast || "").includes(a)) && (x.genre || "").split(",").some(g => genres.includes(g.trim()))) out.set(x.id, x);
+    });
+  }
+  return [...out.values()].slice(0, 14);
+}
+async function loadFranchise(key) {
+  frLoading[key] = true;
+  let members = [];
+  try { members = key.startsWith("f:") ? await loadCurated(key.slice(2)) : await loadAuto(key.slice(2)); } catch (e) { /* ignore */ }
+  frLoading[key] = false;
+  if (!members.length && omdbLimitHit) {
+    frFailed[key] = true;
+    toast("OMDb daily limit reached - franchise will load tomorrow");
+  } else {
+    const have = new Map(catalog.map(c => [c.id, c]));
+    frMembers[key] = members.map(m => have.get(m.id) || (catalog.push(m), m));
+    const ids = new Set(members.map(m => m.id));
+    discover.pool = discover.pool.filter(p => !ids.has(p.id));
+  }
+  if (currentTab === "review") render();
+}
+// Which franchise title is next? (oldest first). Returns {item,...}, {loading:key} or null.
+function franchiseStep() {
+  for (const key of state.fr.order) {
+    if (state.fr.done.includes(key) || frFailed[key]) continue;
+    if (!frMembers[key]) {
+      if (!frLoading[key]) loadFranchise(key);
+      return { loading: key };
+    }
+    const open = frMembers[key].filter(i => !state.status[i.id]);
+    if (!open.length) { state.fr.done.push(key); saveState(); continue; }       // franchise completed
+    const vis = open.filter(i => !skipped[i.id] && passes(i));
+    if (!vis.length) continue;                                                    // only skipped / filtered ones left
+    vis.sort((a, b) => startYear(a) - startYear(b) || a.title.localeCompare(b.title));
+    return { key, item: vis[0], left: vis.length, total: frMembers[key].length };
+  }
+  return null;
 }
 
 // ---------- WATCHMODE (which OTT app) ----------
@@ -385,11 +546,12 @@ async function markWatched(id, stars) {
   state.status[id] = "watched";
   state.ratings[id] = stars;
   remember(id);
+  const started = stars >= 4 ? likeTrigger(id) : null;     // liked it -> its franchise comes next
   pending = { id: null, stars: 0 };
   reviewCurrent = null;
   render();                       // show the next title straight away
   await saveState();
-  toast(`Saved: ${stars} star${stars > 1 ? "s" : ""} - ${LABELS[stars]}`);
+  toast(started ? `Saved ${stars} stars - up next: ${frLabel(started)}` : `Saved: ${stars} star${stars > 1 ? "s" : ""} - ${LABELS[stars]}`);
 }
 // "Not Watched" saves only the status. Any star choice is thrown away.
 async function markNotWatched(id) {
@@ -422,6 +584,11 @@ async function moveBack(id) {
   delete state.meta[id];
   delete skipped[id];
   reviewCurrent = null;
+  const mv = catalog.find(c => c.id === id);
+  if (mv) {                                                 // reopen its franchise if it had been completed
+    const k = franchiseOf(mv);
+    if (state.fr.done.includes(k)) { state.fr.done = state.fr.done.filter(x => x !== k); state.fr.order.unshift(k); }
+  }
   await saveState();
   toast("Moved back to Review");
   render();
@@ -515,8 +682,13 @@ function render() {
     const all = catalog.filter(passes);
     const list = all.filter(i => !state.status[i.id] && !skipped[i.id]);
 
+    const fs = franchiseStep();                      // liked a franchise? that comes first
     // running low? quietly fetch the next 34 in the background
-    if (list.length <= 5) refill();
+    if (list.length <= 5 && !(fs && fs.loading)) refill();
+    if (fs && fs.loading) {
+      grid.innerHTML = emptyBox("loader", `Loading the ${esc(frLabel(fs.loading))} collection...`);
+      return;
+    }
 
     if (!list.length) {
       if (discover.loading) {
@@ -531,26 +703,45 @@ function render() {
       return;
     }
     if (list.length > batchTotal) batchTotal = list.length;
-    // best match for your taste first; titles you added via Search & Add jump the queue
     let item = list.find(i => i.id === reviewCurrent);
-    if (!item) {
+    let frNow = null;
+    if (fs && fs.item) {
+      // FRANCHISE MODE: overrides every other rule
+      item = fs.item; frNow = fs; reviewCurrent = item.id;
+    } else if (!item) {
+      // NORMAL MODE: best match for your taste, kept inside the set rules:
+      //   17 of 34 after 2015 | 5 of 34 Tamil/Telugu/Hindi | max 3 of 34 before 2000
       const prof = profile();
-      const scored = list.map(i => ({ i, s: scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) }))
-                         .sort((a, b) => b.s - a.s);
-      // keep at least 49% of what you are shown at 2016 or newer
-      const behind = reviewShown.recent < Math.ceil(RECENT_SHARE * (reviewShown.total + 1));
-      const recentPick = (behind && scored[0].s < 1000) ? scored.find(x => isRecent(x.i)) : null;
-      item = (recentPick || scored[0]).i;
-      reviewShown.total++;
-      if (isRecent(item)) reviewShown.recent++;
+      let cands = list.map(i => ({ i, s: scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) }))
+                      .sort((a, b) => b.s - a.s);
+      if (cands[0].s < 1000) {                       // (titles you added via Search & Add jump the queue)
+        if (win.old >= MAX_OLD) {
+          const young = cands.filter(x => !isOld(x.i));
+          if (young.length) cands = young;
+        }
+        const pos = win.total + 1;
+        const needT = win.tth < Math.ceil(NEED_TTH * pos / BATCH);
+        const needR = win.recent < Math.ceil(NEED_RECENT * pos / BATCH);
+        cands = cands.map(x => ({ i: x.i, s: x.s + (needT && isTTH(x.i) ? 100 : 0) + (needR && isRecent(x.i) ? 100 : 0) }))
+                     .sort((a, b) => b.s - a.s);
+      }
+      item = cands[0].i;
+      win.total++;
+      if (isRecent(item)) win.recent++;
+      if (isTTH(item)) win.tth++;
+      if (isOld(item)) win.old++;
+      if (win.total >= BATCH) win = { total: 0, recent: 0, tth: 0, old: 0 };
       reviewCurrent = item.id;
     }
     if (pending.id !== item.id) pending = { id: item.id, stars: 0 };
     const reviewedTotal = Object.keys(state.status).length;
-    const pct = Math.round((batchTotal - list.length) / batchTotal * 100);
+    const pct = frNow ? Math.round((frNow.total - frNow.left) / frNow.total * 100)
+                      : Math.round((batchTotal - list.length) / batchTotal * 100);
+    const leftTxt = frNow ? `<span>${esc(frLabel(frNow.key))} collection</span><span>${frNow.left} left in this collection</span>`
+                          : `<span>${reviewedTotal} reviewed in total</span><span>${list.length} left in this set</span>`;
     grid.innerHTML = `
       <div class="progress">
-        <div class="progress-text"><span>${reviewedTotal} reviewed in total</span><span>${list.length} left in this set</span></div>
+        <div class="progress-text">${leftTxt}</div>
         <div class="bar"><i style="width:${pct}%"></i></div>
       </div>
       ${card(item, `
