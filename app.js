@@ -13,6 +13,7 @@ let currentTab = "review";
 let filter = "all";
 let skipped = {};          // skipped only for this visit
 let pending = { id: null, stars: 0 };   // star choice on the Review card, NOT saved until "Watched"
+let reviewCurrent = null;  // the title currently on the Review card (kept steady while you rate)
 let batchTotal = 0;        // size of the current review batch (for the progress bar)
 let shown = 48;            // how many cards to show on list pages
 
@@ -24,7 +25,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
 const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${name}"/></svg>`;
 
 const TAB_INFO = {
-  "review":     "Mark what you've seen. When a set runs out, the next 34 titles load automatically, so it never ends.",
+  "review":     "Titles are lined up by your taste: English, Tamil, Telugu and Hindi first. More load automatically, so it never ends.",
   "watched":    "Everything you've rated. Tap the stars to change a rating.",
   "notwatched": "Titles you haven't seen yet: your personal shortlist.",
   "recs-new":   "Brand-new titles you haven't reviewed yet, ranked by your taste.",
@@ -100,7 +101,7 @@ async function saveState() {
 // A tiny copy of a title (no plot / cast) kept in your account.
 function compact(i) {
   return { id: i.id, title: i.title, year: i.year, type: i.type, genre: i.genre,
-           lang: i.lang, rating: i.rating, votes: i.votes || 0, poster: i.poster,
+           lang: i.lang, langs: i.langs || [], rating: i.rating, votes: i.votes || 0, poster: i.poster,
            plot: "", cast: "" };
 }
 function remember(id) {
@@ -136,6 +137,9 @@ function shape(d) {
     rating: d.imdbRating && d.imdbRating !== "N/A" ? d.imdbRating : "N/A",
     votes: isNaN(votes) ? 0 : votes,
     lang: d.Language ? d.Language.split(",")[0].trim() : "",
+    langs: d.Language && d.Language !== "N/A" ? d.Language.split(",").map(x => x.trim()) : [],
+    awards: d.Awards && d.Awards !== "N/A" ? d.Awards : "",
+    boxOffice: d.BoxOffice && d.BoxOffice !== "N/A" ? d.BoxOffice : "",
     poster: d.Poster && d.Poster !== "N/A" ? d.Poster : ""
   };
 }
@@ -158,27 +162,89 @@ async function loadCatalog() {
   catalog = results.filter(Boolean);
 }
 
+// ---------- LANGUAGE PRIORITY ----------
+// Tier 1: English, Tamil, Telugu, Hindi          -> top priority
+// Tier 2: other Indian languages                 -> lower priority, must be well rated
+// Tier 3: international languages                -> only top class (Oscar winners,
+//         box-office blockbusters, or IMDb 7.8+ with 50,000+ votes)
+const TIER1 = ["english", "tamil", "telugu", "hindi"];
+const INDIAN_OTHER = ["malayalam", "kannada", "bengali", "marathi", "punjabi", "gujarati",
+  "bhojpuri", "urdu", "odia", "oriya", "assamese", "sanskrit", "konkani", "tulu", "kashmiri"];
+const LANG_BONUS = { 1: 2.5, 2: 0.5, 3: 0 };
+
+function langTier(item) {
+  const langs = (item.langs && item.langs.length ? item.langs : [item.lang || ""]).map(l => l.toLowerCase());
+  const primary = langs[0] || "";
+  if (TIER1.includes(primary)) return 1;
+  if (langs.some(l => ["tamil", "telugu", "hindi"].includes(l))) return 1;   // e.g. "Kannada, Hindi"
+  if (langs.some(l => INDIAN_OTHER.includes(l)) || !primary) return 2;
+  return 3;
+}
+function boxOfficeValue(txt) {
+  const n = parseInt(String(txt || "").replace(/[^0-9]/g, ""), 10);
+  return isNaN(n) ? 0 : n;
+}
+// Is this title good enough to be offered for review?
+function qualifies(it) {
+  const r = parseFloat(it.rating);
+  if (isNaN(r) || !it.poster) return false;
+  const t = langTier(it);
+  if (t === 1) return r >= 6.5 && it.votes >= 3000;
+  if (t === 2) return r >= 7.0 && it.votes >= 1000;
+  const oscar = /won\s+(\d+\s+oscars?|an\s+oscar)/i.test(it.awards || "");
+  const blockbuster = boxOfficeValue(it.boxOffice) >= 100000000;
+  if (oscar || blockbuster) return r >= 6.5;
+  return r >= 7.8 && it.votes >= 50000;          // otherwise: top-class only
+}
+
 // ---------- ENDLESS DISCOVERY: fetch the next set of titles ----------
-// OMDb has no "browse" feature, so we search common title words, then keep only
-// well-rated titles with a poster that you have not seen yet.
-const SEEDS = ["love", "night", "dark", "king", "war", "story", "life", "man", "woman", "world",
-  "blood", "fire", "dream", "day", "last", "secret", "city", "road", "house", "girl", "boy", "time",
-  "heart", "dead", "game", "star", "death", "black", "red", "home", "magic", "space", "brother",
-  "father", "mother", "friend", "gold", "river", "ghost", "police", "crime", "summer", "island",
-  "raja", "dil", "pyaar", "kadhal", "ram"];
-const discover = { loading: false, dry: false, usedSearch: new Set(), tried: new Set() };
+// OMDb has no "browse" feature, so we search title words, keep only titles that pass
+// qualifies(), collect a pool, then hand over the BEST MATCH FOR YOUR TASTE first.
+const SEEDS_IN = ["kadhal", "raja", "vetri", "thalaivar", "veera", "nila", "anbu", "aasai", "singam",
+  "kaaval", "maaran", "kaithi", "prema", "raju", "simha", "rudra", "jai", "bhale", "ammayi", "pellam",
+  "dil", "pyaar", "ishq", "mohabbat", "khan", "singh", "sher", "jaan", "dost", "bhai", "zindagi",
+  "kahani", "badla", "hero", "ram", "krishna", "love", "mass", "ponnu", "vikram"];
+const SEEDS_EN = ["night", "dark", "king", "war", "story", "life", "man", "woman", "world", "blood",
+  "fire", "dream", "day", "last", "secret", "city", "road", "house", "girl", "boy", "time", "heart",
+  "dead", "game", "star", "death", "black", "red", "home", "magic", "space", "brother", "father",
+  "friend", "gold", "ghost", "police", "crime", "summer", "island", "mission", "dragon", "knight"];
+const SEEDS_WORLD = ["amour", "amor", "vida", "noche", "liebe", "nacht", "sakura", "seoul", "tokyo",
+  "paris", "berlin", "roma", "samurai", "madrid"];
+const STOP = ["the", "and", "of", "for", "with", "from", "part", "movie", "film", "season"];
+const discover = { loading: false, dry: false, usedSearch: new Set(), tried: new Set(), pool: [] };
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+// words from titles you rated 4-5 stars (finds sequels / same-franchise titles)
+function likedSeeds() {
+  const out = new Set();
+  catalog.forEach(c => {
+    if (state.status[c.id] === "watched" && (state.ratings[c.id] || 0) >= 4) {
+      c.title.toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 4 && !STOP.includes(w)).forEach(w => out.add(w));
+    }
+  });
+  return [...out];
+}
+function pickSeed() {
+  const r = Math.random();
+  const liked = likedSeeds();
+  if (liked.length && r < 0.2) return pick(liked);
+  if (r < 0.65) return pick(SEEDS_IN);        // Tamil / Telugu / Hindi flavoured words
+  if (r < 0.95) return pick(SEEDS_EN);
+  return pick(SEEDS_WORLD);
+}
 
 async function fetchMoreTitles(want) {
   if (discover.loading) return 0;
   discover.loading = true;
   const known = new Set([...catalog.map(c => c.id), ...Object.keys(state.status)]);
+  const typeOk = (it) => want === "all" || it.type === want;
   const types = want === "movie" ? ["movie"] : want === "series" ? ["series"] : ["movie", "movie", "series"];
-  const found = [];
+  discover.pool = discover.pool.filter(it => !known.has(it.id));
+  const TARGET = BATCH + 16;                  // gather a few extra so the best 34 can be chosen
   let rounds = 0;
   try {
-    while (found.length < BATCH && rounds++ < 80 && !omdbLimitHit) {
-      const term = pick(SEEDS), type = pick(types), page = 1 + Math.floor(Math.random() * 5);
+    while (discover.pool.filter(typeOk).length < TARGET && rounds++ < 120 && !omdbLimitHit) {
+      const term = pickSeed(), type = pick(types), page = 1 + Math.floor(Math.random() * 4);
       const key = `${term}|${type}|${page}`;
       if (discover.usedSearch.has(key)) continue;
       discover.usedSearch.add(key);
@@ -190,18 +256,29 @@ async function fetchMoreTitles(want) {
       cands.forEach(x => discover.tried.add(x.imdbID));
       const details = await Promise.all(cands.map(x => fetchTitle(x.imdbID)));
       for (const it of details) {
-        if (!it || found.length >= BATCH || known.has(it.id)) continue;
-        const r = parseFloat(it.rating);
-        if (!isNaN(r) && r >= 6.5 && it.votes >= 5000 && it.poster) { found.push(it); known.add(it.id); }
+        if (!it || known.has(it.id)) continue;
+        if (qualifies(it)) { discover.pool.push(it); known.add(it.id); }
       }
     }
   } finally {
     discover.loading = false;
   }
-  const ordered = ranked(found);          // best match for your taste goes first
-  catalog.push(...ordered);
-  discover.dry = ordered.length === 0;
-  return ordered.length;
+  // choose the best matches for your taste; the rest wait in the pool for next time
+  // Each set: mostly English/Tamil/Telugu/Hindi, with up to 8 slots kept for the best
+  // other-Indian-language and top-class international titles.
+  const sorted = ranked(discover.pool.filter(typeOk));
+  const main = sorted.filter(i => langTier(i) === 1);
+  const other = sorted.filter(i => langTier(i) !== 1);
+  const OTHER_SLOTS = 8;
+  const otherPick = other.slice(0, OTHER_SLOTS);
+  const mainPick = main.slice(0, BATCH - otherPick.length);
+  const extra = other.slice(OTHER_SLOTS, OTHER_SLOTS + (BATCH - otherPick.length - mainPick.length));
+  const top = ranked([...mainPick, ...otherPick, ...extra]);
+  const ids = new Set(top.map(i => i.id));
+  discover.pool = discover.pool.filter(i => !ids.has(i.id));
+  catalog.push(...top);
+  discover.dry = top.length === 0;
+  return top.length;
 }
 function refill() {
   if (discover.loading || discover.dry || omdbLimitHit) return;
@@ -284,6 +361,7 @@ async function markWatched(id, stars) {
   state.ratings[id] = stars;
   remember(id);
   pending = { id: null, stars: 0 };
+  reviewCurrent = null;
   render();                       // show the next title straight away
   await saveState();
   toast(`Saved: ${stars} star${stars > 1 ? "s" : ""} - ${LABELS[stars]}`);
@@ -294,6 +372,7 @@ async function markNotWatched(id) {
   delete state.ratings[id];
   remember(id);
   pending = { id: null, stars: 0 };
+  reviewCurrent = null;
   render();
   await saveState();
   toast("Added to your Not Watched list");
@@ -302,6 +381,7 @@ async function markNotWatched(id) {
 function skip(id) {
   skipped[id] = true;
   pending = { id: null, stars: 0 };
+  reviewCurrent = null;
   render();
 }
 // Change the rating of something already in the Watched list.
@@ -316,6 +396,7 @@ async function moveBack(id) {
   delete state.ratings[id];
   delete state.meta[id];
   delete skipped[id];
+  reviewCurrent = null;
   await saveState();
   toast("Moved back to Review");
   render();
@@ -339,11 +420,13 @@ function profile() {
 }
 function scoreItem(item, p) {
   let s = 0;
-  item.genre.split(",").map(g => g.trim()).filter(Boolean).forEach(g => s += (p.genre[g] || 0));
+  const gs = item.genre.split(",").map(g => g.trim()).filter(Boolean);
+  if (gs.length) s += gs.reduce((a, g) => a + (p.genre[g] || 0), 0) / Math.sqrt(gs.length);
   s += (p.lang[item.lang] || 0) * 0.7;
   s += (p.type[item.type] || 0) * 0.3;
+  s += LANG_BONUS[langTier(item)];                 // English/Tamil/Telugu/Hindi first
   const imdb = parseFloat(item.rating);
-  if (!isNaN(imdb)) s += imdb / 10;
+  if (!isNaN(imdb)) s += imdb * 0.15;              // quality counts too
   return s;
 }
 function ranked(list) {
@@ -423,7 +506,14 @@ function render() {
       return;
     }
     if (list.length > batchTotal) batchTotal = list.length;
-    const item = list[0];
+    // best match for your taste first; titles you added via Search & Add jump the queue
+    let item = list.find(i => i.id === reviewCurrent);
+    if (!item) {
+      const prof = profile();
+      item = list.map(i => ({ i, s: scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) }))
+                 .sort((a, b) => b.s - a.s)[0].i;
+      reviewCurrent = item.id;
+    }
     if (pending.id !== item.id) pending = { id: item.id, stars: 0 };
     const reviewedTotal = Object.keys(state.status).length;
     const pct = Math.round((batchTotal - list.length) / batchTotal * 100);

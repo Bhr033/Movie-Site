@@ -17,5 +17,11 @@ and title list on GitHub stay untouched.
    (If the old globe icon still shows, close the tab and reopen it -
    browsers cache tab icons for a while.)
 
-NOTE: OMDb's free key allows about 1000 requests per day. Each new set of
-34 titles uses roughly 70-80 of them, so expect around 10+ extra sets a day.
+NOTE: OMDb's free key allows about 1000 requests per day. Because new sets are
+now chosen for quality and language, each set of 34 uses roughly 100-140 of them,
+so expect around 7 extra sets a day. The site tells you if the limit is reached.
+
+LATEST CHANGE (app.js only): Review is now ordered by your taste (stars) and by
+language: English/Tamil/Telugu/Hindi first; other Indian languages are rarer and
+must be well rated; other international titles must be Oscar winners, box-office
+hits, or IMDb 7.8+ with 50,000+ votes.
