@@ -1,8 +1,9 @@
-CINEMATCH UPDATE - 9 files to replace / add
+CINEMATCH UPDATE - 10 files to replace / add
 ===========================================
 
 Files in this zip:
   index.html, style.css, app.js      (replace the old ones)
+  franchises.js                      (NEW - franchise lists, upload it too)
   favicon.svg, favicon.ico, favicon-32.png, favicon-192.png,
   apple-touch-icon.png               (NEW - the tab icon / logo)
 
@@ -28,3 +29,13 @@ hits, or IMDb 7.8+ with 50,000+ votes.
 
 LATEST CHANGE (app.js only): at least 49% of every set of 34 (17 titles) is
 released after 2015 (2016 or newer). The Review card follows the same rule.
+
+LATEST CHANGE (app.js, index.html, NEW franchises.js):
+- Every set of 34: at least 17 after 2015, at least 5 Tamil/Telugu/Hindi,
+  at most 3 released before 2000. The Review card follows the same rules.
+- FRANCHISE MODE: give a title 4 or 5 stars and Review shows the rest of its
+  franchise, oldest first, overriding all other rules, until every title is
+  reviewed. Then the next liked franchise. Titles you already rated 4-5 stars
+  start their franchise too. To add more franchises, edit franchises.js.
+- Roughly 150-180 OMDb requests per set of 34, plus about 30-50 the first time a
+  franchise loads, so expect around 5 sets a day on the free key.
