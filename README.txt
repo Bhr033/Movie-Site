@@ -25,3 +25,6 @@ LATEST CHANGE (app.js only): Review is now ordered by your taste (stars) and by
 language: English/Tamil/Telugu/Hindi first; other Indian languages are rarer and
 must be well rated; other international titles must be Oscar winners, box-office
 hits, or IMDb 7.8+ with 50,000+ votes.
+
+LATEST CHANGE (app.js only): at least 49% of every set of 34 (17 titles) is
+released after 2015 (2016 or newer). The Review card follows the same rule.

@@ -25,7 +25,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
 const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${name}"/></svg>`;
 
 const TAB_INFO = {
-  "review":     "Titles are lined up by your taste: English, Tamil, Telugu and Hindi first. More load automatically, so it never ends.",
+  "review":     "Lined up by your taste: English, Tamil, Telugu and Hindi first, with at least half from 2016 onwards. More load automatically, so it never ends.",
   "watched":    "Everything you've rated. Tap the stars to change a rating.",
   "notwatched": "Titles you haven't seen yet: your personal shortlist.",
   "recs-new":   "Brand-new titles you haven't reviewed yet, ranked by your taste.",
@@ -172,6 +172,14 @@ const INDIAN_OTHER = ["malayalam", "kannada", "bengali", "marathi", "punjabi", "
   "bhojpuri", "urdu", "odia", "oriya", "assamese", "sanskrit", "konkani", "tulu", "kashmiri"];
 const LANG_BONUS = { 1: 2.5, 2: 0.5, 3: 0 };
 
+// ---------- RECENT RELEASES ----------
+// At least 49% of every set of 34 (= 17 titles) must be released after 2015.
+const RECENT_FROM = 2016;
+const RECENT_SHARE = 0.49;
+const startYear = (it) => parseInt(String(it.year || "").slice(0, 4), 10) || 0;   // series: "2019-2023" -> 2019
+const isRecent = (it) => startYear(it) >= RECENT_FROM;
+let reviewShown = { recent: 0, total: 0 };   // what you have actually been shown this visit
+
 function langTier(item) {
   const langs = (item.langs && item.langs.length ? item.langs : [item.lang || ""]).map(l => l.toLowerCase());
   const primary = langs[0] || "";
@@ -243,13 +251,17 @@ async function fetchMoreTitles(want) {
   const TARGET = BATCH + 16;                  // gather a few extra so the best 34 can be chosen
   let rounds = 0;
   try {
-    while (discover.pool.filter(typeOk).length < TARGET && rounds++ < 120 && !omdbLimitHit) {
+    const RECENT_MIN = Math.ceil(RECENT_SHARE * BATCH);        // 17
+    const poolOk = () => discover.pool.filter(typeOk).length >= TARGET
+      && discover.pool.filter(it => typeOk(it) && isRecent(it)).length >= RECENT_MIN + 4;
+    while (!poolOk() && rounds++ < 120 && !omdbLimitHit) {
       const term = pickSeed(), type = pick(types), page = 1 + Math.floor(Math.random() * 4);
-      const key = `${term}|${type}|${page}`;
+      const year = Math.random() < 0.5 ? RECENT_FROM + Math.floor(Math.random() * (new Date().getFullYear() - RECENT_FROM + 1)) : 0;
+      const key = `${term}|${type}|${page}|${year}`;
       if (discover.usedSearch.has(key)) continue;
       discover.usedSearch.add(key);
       let d;
-      try { d = await omdb({ s: term, type, page }); } catch (e) { continue; }
+      try { d = await omdb(year ? { s: term, type, page, y: year } : { s: term, type, page }); } catch (e) { continue; }
       if (d.Response !== "True") continue;
       const cands = d.Search.filter(x => x.Poster && x.Poster !== "N/A"
         && !known.has(x.imdbID) && !discover.tried.has(x.imdbID));
@@ -273,7 +285,20 @@ async function fetchMoreTitles(want) {
   const otherPick = other.slice(0, OTHER_SLOTS);
   const mainPick = main.slice(0, BATCH - otherPick.length);
   const extra = other.slice(OTHER_SLOTS, OTHER_SLOTS + (BATCH - otherPick.length - mainPick.length));
-  const top = ranked([...mainPick, ...otherPick, ...extra]);
+  let chosen = ranked([...mainPick, ...otherPick, ...extra]);
+  // make sure at least 49% (17 of 34) are 2016 or newer: swap in the best recent titles
+  const RECENT_NEED = Math.ceil(RECENT_SHARE * BATCH);
+  const lack = RECENT_NEED - chosen.filter(isRecent).length;
+  if (lack > 0) {
+    const taken = new Set(chosen.map(i => i.id));
+    const addRecent = sorted.filter(i => isRecent(i) && !taken.has(i.id)).slice(0, lack);
+    let drop = addRecent.length;
+    for (let k = chosen.length - 1; k >= 0 && drop > 0; k--) {
+      if (!isRecent(chosen[k])) { chosen.splice(k, 1); drop--; }      // drop the weakest older ones
+    }
+    chosen = ranked([...chosen, ...addRecent]);
+  }
+  const top = chosen;
   const ids = new Set(top.map(i => i.id));
   discover.pool = discover.pool.filter(i => !ids.has(i.id));
   catalog.push(...top);
@@ -510,8 +535,14 @@ function render() {
     let item = list.find(i => i.id === reviewCurrent);
     if (!item) {
       const prof = profile();
-      item = list.map(i => ({ i, s: scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) }))
-                 .sort((a, b) => b.s - a.s)[0].i;
+      const scored = list.map(i => ({ i, s: scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) }))
+                         .sort((a, b) => b.s - a.s);
+      // keep at least 49% of what you are shown at 2016 or newer
+      const behind = reviewShown.recent < Math.ceil(RECENT_SHARE * (reviewShown.total + 1));
+      const recentPick = (behind && scored[0].s < 1000) ? scored.find(x => isRecent(x.i)) : null;
+      item = (recentPick || scored[0]).i;
+      reviewShown.total++;
+      if (isRecent(item)) reviewShown.recent++;
       reviewCurrent = item.id;
     }
     if (pending.id !== item.id) pending = { id: item.id, stars: 0 };
