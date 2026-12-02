@@ -3,48 +3,57 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>My Movie Recommender</title>
+  <title>CineMatch · My Movie Recommender</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- SIGN IN -->
-  <div id="login-screen" class="screen">
-    <h1>🎬 My Movie Recommender</h1>
-    <div class="box">
-      <input id="email" type="email" placeholder="Email">
-      <input id="password" type="password" placeholder="Password (6+ characters)">
-      <button id="signin-btn">Sign In</button>
-      <button id="signup-btn" class="secondary">Create Account</button>
+
+  <!-- ================= SIGN IN ================= -->
+  <div id="login-screen" class="login">
+    <div class="login-card">
+      <div class="logo big"><span class="logo-mark">🎬</span><span>CineMatch</span></div>
+      <p class="tagline">Rate what you've watched. Discover what to watch next.</p>
+      <input id="email" type="email" placeholder="Email" autocomplete="email">
+      <input id="password" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+      <button id="signin-btn" class="btn primary">Sign In</button>
+      <button id="signup-btn" class="btn ghost">Create Account</button>
       <p id="login-msg" class="msg"></p>
     </div>
   </div>
 
-  <!-- MAIN APP -->
-  <div id="app-screen" class="screen hidden">
-    <header>
-      <h1>🎬 My Movie Recommender</h1>
-      <button id="logout-btn" class="secondary">Log Out</button>
+  <!-- ================= MAIN APP ================= -->
+  <div id="app-screen" class="hidden">
+    <header class="topbar">
+      <div class="wrap topbar-in">
+        <div class="logo"><span class="logo-mark">🎬</span><span>CineMatch</span></div>
+        <button id="logout-btn" class="btn ghost small">Log Out</button>
+      </div>
     </header>
 
-    <nav>
-      <button class="tab active" data-tab="review">Review</button>
-      <button class="tab" data-tab="watched">Watched</button>
-      <button class="tab" data-tab="notwatched">Not Watched</button>
-      <button class="tab" data-tab="recs-new">Recommended (Unseen)</button>
-      <button class="tab" data-tab="recs-list">Recommended (From Not Watched)</button>
-      <button class="tab" data-tab="add">Search &amp; Add</button>
-    </nav>
+    <main class="wrap">
+      <div class="controls">
+        <nav id="tabs" class="tabs">
+          <button class="tab active" data-tab="review">🎯 Review</button>
+          <button class="tab" data-tab="watched">✅ Watched <span class="count" data-count="watched"></span></button>
+          <button class="tab" data-tab="notwatched">🚫 Not Watched <span class="count" data-count="notwatched"></span></button>
+          <button class="tab" data-tab="recs-new">✨ For You (Unseen)</button>
+          <button class="tab" data-tab="recs-list">🔖 For You (From Not Watched)</button>
+          <button class="tab" data-tab="add">➕ Search &amp; Add</button>
+        </nav>
+        <div id="filters" class="segmented" role="group" aria-label="Filter by type">
+          <button class="seg active" data-filter="all">All</button>
+          <button class="seg" data-filter="movie">Movies</button>
+          <button class="seg" data-filter="series">Series</button>
+        </div>
+      </div>
 
-    <div class="filters" id="filters">
-      <select id="filter-type">
-        <option value="all">All (Movies + Series)</option>
-        <option value="movie">Movies only</option>
-        <option value="series">Series only</option>
-      </select>
-    </div>
-
-    <div id="grid"></div>
+      <div id="grid"></div>
+    </main>
   </div>
+
+  <div id="toast" class="toast" role="status"></div>
 
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
