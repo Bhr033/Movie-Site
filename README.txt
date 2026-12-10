@@ -1,4 +1,4 @@
-CINEMATCH UPDATE - 10 files to replace / add
+CINEMATCH UPDATE - 10 files to replace / add (this version: app.js and franchises.js changed)
 ===========================================
 
 Files in this zip:
@@ -39,3 +39,23 @@ LATEST CHANGE (app.js, index.html, NEW franchises.js):
   start their franchise too. To add more franchises, edit franchises.js.
 - Roughly 150-180 OMDb requests per set of 34, plus about 30-50 the first time a
   franchise loads, so expect around 5 sets a day on the free key.
+
+LATEST CHANGE (app.js + franchises.js - upload both):
+- SKIP 2 IN A ROW = LEAVE THE COLLECTION. Inside a franchise, skipping two titles
+  in a row drops that franchise for good and the next one starts straight away.
+  Pressing Watched or Not Watched in between resets the count. If you later give
+  a 4-5 star rating to a title from that franchise, it comes back.
+- POPULAR + LATEST FRANCHISES FIRST. Review now offers franchises on its own, one
+  after every 8 regular titles (and straight away after you leave one).
+  Collections you rated 4-5 stars still come first. The order of the rest:
+  popularity (the "pop" number in franchises.js, Marvel 100, DC 92...)
+  + a bonus if it has a release in the last 1 / 3 / 6 years
+  + up to +/-35 from your star ratings (genres and languages you rate high go up,
+  ones you rate low go down). Inside a collection titles are still oldest first.
+- WATCH NEXT / NOT WATCHED: every card now has stars + a Watched button. Pick the
+  stars, press Watched: the title moves to your Watched list with that rating and
+  feeds your recommendations. Nothing is saved until you press Watched.
+
+To change how often franchises appear: in app.js, SUGGEST_EVERY (8) and
+SKIPS_TO_LEAVE (2) near the top. To change a franchise's popularity: edit its
+"pop" number in franchises.js.

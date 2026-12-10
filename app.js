@@ -7,7 +7,7 @@ const db = firebase.firestore();
 let user = null;
 // status: { imdbID: "watched" | "notwatched" }   ratings: { imdbID: 1-5 }
 // meta: small saved copy of each reviewed title, so it never disappears from your lists
-let state = { status: {}, ratings: {}, custom: [], meta: {}, fr: { order: [], done: [] } };
+let state = { status: {}, ratings: {}, custom: [], meta: {}, fr: { order: [], done: [], skipped: [] } };
 let catalog = [];
 let currentTab = "review";
 let filter = "all";
@@ -16,20 +16,27 @@ let pending = { id: null, stars: 0 };   // star choice on the Review card, NOT s
 let reviewCurrent = null;  // the title currently on the Review card (kept steady while you rate)
 let batchTotal = 0;        // size of the current review batch (for the progress bar)
 let shown = 48;            // how many cards to show on list pages
+let listPending = {};      // stars chosen on Watch Next / Not Watched cards (saved only when you press Watched)
+let currentFrKey = null;   // franchise of the title on the Review card (null = a regular title)
+let frSkips = { key: null, n: 0 };   // consecutive skips inside one franchise
+let forceSuggest = false;  // true right after leaving a franchise: start the next one straight away
+let sinceFranchise = 0;    // regular titles shown since the last franchise card
 
 const BATCH = 34;          // how many new titles are fetched each time the queue runs out
 const PAGE = 48;           // list pages show this many cards, then a "Show more" button
+const SKIPS_TO_LEAVE = 2;  // skip this many titles in a row and the franchise is dropped
+const SUGGEST_EVERY = 8;   // a popular franchise is offered after this many regular titles
 const LABELS = ["", "Disliked it", "It was okay", "Liked it", "Really liked it", "Loved it!"];
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${name}"/></svg>`;
 
 const TAB_INFO = {
-  "review":     "Rate a title 4 or 5 stars and its whole franchise comes next. Otherwise: your taste first, English/Tamil/Telugu/Hindi priority, half from 2016 onwards.",
+  "review":     "Popular collections (Marvel, DC...) are offered between your regular titles: most popular and most recent first, re-ordered by your star ratings. Rate a title 4 or 5 stars and its collection comes next. Skip 2 in a row to leave a collection.",
   "watched":    "Everything you've rated. Tap the stars to change a rating.",
-  "notwatched": "Titles you haven't seen yet: your personal shortlist.",
+  "notwatched": "Titles you haven't seen yet: your personal shortlist. Seen one now? Rate it and press Watched.",
   "recs-new":   "Brand-new titles you haven't reviewed yet, ranked by your taste.",
-  "recs-list":  "Your Not Watched shortlist, re-ranked so the best match for you comes first.",
+  "recs-list":  "Your Not Watched shortlist, ranked so the best match for you comes first. Watched one? Rate it and press Watched to move it to your Watched list.",
   "add":        "Look up any movie or series by name and add it to the front of your Review queue."
 };
 
@@ -85,7 +92,9 @@ async function loadState() {
     state.ratings = d.ratings || {};
     state.custom = d.custom || [];
     state.meta = d.meta || {};
-    state.fr = (d.fr && Array.isArray(d.fr.order)) ? { order: d.fr.order, done: d.fr.done || [] } : { order: [], done: [] };
+    state.fr = (d.fr && Array.isArray(d.fr.order))
+      ? { order: d.fr.order, done: d.fr.done || [], skipped: d.fr.skipped || [] }
+      : { order: [], done: [], skipped: [] };
   } catch (e) {
     toast("Could not load saved data - check the Firestore rules");
   }
@@ -363,6 +372,7 @@ function likeTrigger(id) {
   if (!item) return null;
   const key = franchiseOf(item);
   if (state.fr.done.includes(key)) return null;
+  state.fr.skipped = state.fr.skipped.filter(k => k !== key);   // you liked it after all: bring it back
   state.fr.order = state.fr.order.filter(k => k !== key);
   state.fr.order.unshift(key);
   return key;
@@ -373,7 +383,7 @@ function seedFranchises() {
     .sort((a, b) => (state.ratings[b.id] || 0) - (state.ratings[a.id] || 0));
   liked.forEach(c => {
     const key = franchiseOf(c);
-    if (!state.fr.order.includes(key) && !state.fr.done.includes(key)) state.fr.order.push(key);
+    if (!state.fr.order.includes(key) && !state.fr.done.includes(key) && !state.fr.skipped.includes(key)) state.fr.order.push(key);
   });
 }
 
@@ -454,9 +464,9 @@ async function loadFranchise(key) {
   if (currentTab === "review") render();
 }
 // Which franchise title is next? (oldest first). Returns {item,...}, {loading:key} or null.
-function franchiseStep() {
+function scanFranchises() {
   for (const key of state.fr.order) {
-    if (state.fr.done.includes(key) || frFailed[key]) continue;
+    if (state.fr.done.includes(key) || state.fr.skipped.includes(key) || frFailed[key]) continue;
     if (!frMembers[key]) {
       if (!frLoading[key]) loadFranchise(key);
       return { loading: key };
@@ -469,6 +479,54 @@ function franchiseStep() {
     return { key, item: vis[0], left: vis.length, total: frMembers[key].length };
   }
   return null;
+}
+// Franchises you liked come first. After that, the best-scoring popular franchise is
+// offered every SUGGEST_EVERY regular titles, or straight away after you leave one.
+function franchiseStep() {
+  let r = scanFranchises();
+  if (r) return r;
+  if (forceSuggest || sinceFranchise >= SUGGEST_EVERY) {
+    forceSuggest = false;
+    const key = nextSuggested();
+    if (key) {
+      state.fr.order.push(key);
+      saveState();
+      return scanFranchises();
+    }
+  }
+  return null;
+}
+
+// ---------- WHICH FRANCHISE IS SUGGESTED NEXT ----------
+// score = popularity (set in franchises.js)
+//       + recency bonus (+20 if the latest release is from the last year, +12 within 3, +6 within 6)
+//       + taste bonus from your star ratings (up to +/-35): genres and language you rated high go up.
+function suggestScore(f, p) {
+  const gap = new Date().getFullYear() - Math.max.apply(null, f.titles.map(t => t[1] || 0));
+  const recency = gap <= 1 ? 20 : gap <= 3 ? 12 : gap <= 6 ? 6 : 0;
+  const gs = f.genre || [];
+  const raw = (gs.length ? gs.reduce((a, g) => a + (p.genre[g] || 0), 0) / Math.sqrt(gs.length) : 0)
+            + (p.lang[f.lang] || 0) * 0.7;
+  return (f.pop || 50) + recency + 35 * Math.tanh(raw / 6);
+}
+function nextSuggested() {
+  const taken = new Set([...state.fr.order, ...state.fr.done, ...state.fr.skipped]);
+  const typeOk = (f) => filter === "all" || f.titles.some(t => (t[2] === "series") === (filter === "series"));
+  const p = profile();
+  const cands = FR.filter(f => !taken.has("f:" + f.name) && typeOk(f))
+    .map(f => ({ f, s: suggestScore(f, p) }))
+    .sort((a, b) => b.s - a.s);
+  return cands.length ? "f:" + cands[0].f.name : null;
+}
+// You skipped SKIPS_TO_LEAVE titles in a row: drop this franchise for good and move on.
+function leaveFranchise(key) {
+  state.fr.order = state.fr.order.filter(k => k !== key);
+  if (!state.fr.skipped.includes(key)) state.fr.skipped.push(key);
+  (frMembers[key] || []).forEach(m => { if (!state.status[m.id]) skipped[m.id] = true; });
+  frSkips = { key: null, n: 0 };
+  currentFrKey = null;
+  forceSuggest = true;
+  saveState();
 }
 
 // ---------- WATCHMODE (which OTT app) ----------
@@ -542,13 +600,14 @@ function updateCounts() {
 
 // ---------- ACTIONS ----------
 // Only called when the user presses "Watched" WITH stars chosen.
-async function markWatched(id, stars) {
+async function markWatched(id, stars, fromList) {
   state.status[id] = "watched";
   state.ratings[id] = stars;
   remember(id);
   const started = stars >= 4 ? likeTrigger(id) : null;     // liked it -> its franchise comes next
-  pending = { id: null, stars: 0 };
-  reviewCurrent = null;
+  frSkips = { key: null, n: 0 };
+  delete listPending[id];
+  if (!fromList) { pending = { id: null, stars: 0 }; reviewCurrent = null; }
   render();                       // show the next title straight away
   await saveState();
   toast(started ? `Saved ${stars} stars - up next: ${frLabel(started)}` : `Saved: ${stars} star${stars > 1 ? "s" : ""} - ${LABELS[stars]}`);
@@ -558,6 +617,7 @@ async function markNotWatched(id) {
   state.status[id] = "notwatched";
   delete state.ratings[id];
   remember(id);
+  frSkips = { key: null, n: 0 };
   pending = { id: null, stars: 0 };
   reviewCurrent = null;
   render();
@@ -569,6 +629,17 @@ function skip(id) {
   skipped[id] = true;
   pending = { id: null, stars: 0 };
   reviewCurrent = null;
+  if (currentFrKey) {
+    // count skips in a row inside the same franchise
+    frSkips = { key: currentFrKey, n: frSkips.key === currentFrKey ? frSkips.n + 1 : 1 };
+    if (frSkips.n >= SKIPS_TO_LEAVE) {
+      const name = frLabel(currentFrKey);
+      leaveFranchise(currentFrKey);
+      toast(`Skipped the ${name} collection - moving on to the next one`);
+    }
+  } else {
+    frSkips = { key: null, n: 0 };
+  }
   render();
 }
 // Change the rating of something already in the Watched list.
@@ -583,6 +654,7 @@ async function moveBack(id) {
   delete state.ratings[id];
   delete state.meta[id];
   delete skipped[id];
+  delete listPending[id];
   reviewCurrent = null;
   const mv = catalog.find(c => c.id === id);
   if (mv) {                                                 // reopen its franchise if it had been completed
@@ -705,9 +777,11 @@ function render() {
     if (list.length > batchTotal) batchTotal = list.length;
     let item = list.find(i => i.id === reviewCurrent);
     let frNow = null;
+    currentFrKey = null;
     if (fs && fs.item) {
       // FRANCHISE MODE: overrides every other rule
       item = fs.item; frNow = fs; reviewCurrent = item.id;
+      currentFrKey = fs.key; sinceFranchise = 0;
     } else if (!item) {
       // NORMAL MODE: best match for your taste, kept inside the set rules:
       //   17 of 34 after 2015 | 5 of 34 Tamil/Telugu/Hindi | max 3 of 34 before 2000
@@ -726,6 +800,7 @@ function render() {
                      .sort((a, b) => b.s - a.s);
       }
       item = cands[0].i;
+      sinceFranchise++;
       win.total++;
       if (isRecent(item)) win.recent++;
       if (isTTH(item)) win.tth++;
@@ -755,7 +830,10 @@ function render() {
           <button class="btn red" data-act="notwatched">${ic("x")}Not Watched</button>
           <button class="btn ghost" data-act="skip">Skip</button>
         </div>
-        <p class="hint">Stars are saved only when you press Watched.</p>`, { review: true })}`;
+        <p class="hint">Stars are saved only when you press Watched.</p>
+        ${frNow ? `<p class="hint">${frSkips.key === frNow.key && frSkips.n >= 1
+          ? "Skip once more to leave this collection."
+          : `Skip ${SKIPS_TO_LEAVE} in a row to leave this collection.`}</p>` : ""}`, { review: true })}`;
     wire(item);
     fillOtt();
     return;
@@ -794,13 +872,18 @@ function render() {
     ? `<div class="notice">${ic("bulb")}<span>Rate a few titles (Watched + stars) so these picks match your taste. Right now they are sorted by IMDb rating.</span></div>` : "";
 
   const visible = items.slice(0, shown);
+  const watchBox = (id) => `<div class="rate-box"><span class="rate-label">Seen it now? Rate it, then press Watched</span>${starsHtml(id, listPending[id] || 0, "list")}<span class="rate-text">${LABELS[listPending[id] || 0] || ""}</span></div>
+                 <button class="btn green small" data-watch-list="${esc(id)}">${ic("check")}Watched</button>`;
   grid.innerHTML = note + `<div class="grid">` + visible.map(i => {
     let actions = "";
-    if (kind === "watched") {
+    if (kind === "recs" && currentTab === "recs-list") {
+      actions = watchBox(i.id);
+    } else if (kind === "watched") {
       actions = `<div class="rate-box"><span class="rate-label">Your rating (tap to change)</span>${starsHtml(i.id, state.ratings[i.id] || 0, "edit")}</div>
                  <button class="btn ghost small" data-back="${esc(i.id)}">${ic("undo")}Move back to Review</button>`;
     } else if (kind === "notwatched") {
-      actions = `<button class="btn ghost small" data-back="${esc(i.id)}">${ic("undo")}Move back to Review</button>`;
+      actions = watchBox(i.id) + `
+                 <button class="btn ghost small" data-back="${esc(i.id)}">${ic("undo")}Move back to Review</button>`;
     }
     return card(i, actions);
   }).join("") + `</div>` +
@@ -829,12 +912,33 @@ function wire(item) {
           paint(n, "on");
           const t = document.getElementById("rate-text");
           if (t) t.textContent = LABELS[n];
+        } else if (mode === "list") {
+          // Watch Next / Not Watched cards: remember the stars on screen only, saved when you press Watched
+          listPending[row.dataset.id] = n;
+          paint(n, "on");
+          const t = row.parentElement.querySelector(".rate-text");
+          if (t) t.textContent = LABELS[n];
         } else {
           changeRating(row.dataset.id, n);
         }
       };
     });
     row.onmouseleave = () => paint(0, "hov");
+  });
+
+  document.querySelectorAll("[data-watch-list]").forEach(b => {
+    b.onclick = () => {
+      const id = b.dataset.watchList;
+      const n = listPending[id] || 0;
+      if (!n) {                                        // stars are compulsory for Watched
+        const row = b.closest(".actions").querySelector(".stars");
+        if (row) { row.classList.remove("shake"); void row.offsetWidth; row.classList.add("shake"); }
+        toast("Pick your stars first - how much did you like it?");
+        return;
+      }
+      b.disabled = true;
+      markWatched(id, n, true);
+    };
   });
 
   document.querySelectorAll("[data-back]").forEach(b => {
