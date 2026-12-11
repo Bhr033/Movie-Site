@@ -24,20 +24,29 @@ let sinceFranchise = 0;    // regular titles shown since the last franchise card
 
 const BATCH = 34;          // how many new titles are fetched each time the queue runs out
 const PAGE = 48;           // list pages show this many cards, then a "Show more" button
-const SKIPS_TO_LEAVE = 2;  // skip this many titles in a row and the franchise is dropped
+const SKIPS_TO_LEAVE = 3;  // skip this many titles in a row and the franchise is dropped
 const SUGGEST_EVERY = 8;   // a popular franchise is offered after this many regular titles
-const LABELS = ["", "Disliked it", "It was okay", "Liked it", "Really liked it", "Loved it!"];
+const LABELS = ["", "Awful", "Meh", "Okay", "Good", "Amazing"];
+const TAP_TO_SAVE = false;  // true = tapping a rating saves instantly (like Taste). false = saved only when you press Watched
+const relatedBoost = new Set();   // titles suggested because you liked something (this visit)
+let lastAction = null;     // one-step Undo on the Review page
+let modal = null;          // the detail pop-up: { item, stars }
+let sortMode = "match";
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${name}"/></svg>`;
 
+const TAB_TITLES = {
+  "review": "Keep Rating", "watched": "Rated", "notwatched": "Haven't Seen",
+  "recs-new": "Top Matches", "recs-list": "Watch later", "add": "Search results"
+};
 const TAB_INFO = {
-  "review":     "Popular collections (Marvel, DC...) are offered between your regular titles: most popular and most recent first, re-ordered by your star ratings. Rate a title 4 or 5 stars and its collection comes next. Skip 2 in a row to leave a collection.",
-  "watched":    "Everything you've rated. Tap the stars to change a rating.",
-  "notwatched": "Titles you haven't seen yet: your personal shortlist. Seen one now? Rate it and press Watched.",
-  "recs-new":   "Brand-new titles you haven't reviewed yet, ranked by your taste.",
-  "recs-list":  "Your Not Watched shortlist, ranked so the best match for you comes first. Watched one? Rate it and press Watched to move it to your Watched list.",
-  "add":        "Look up any movie or series by name and add it to the front of your Review queue."
+  "review":     "Rate what you've seen. Popular collections (Marvel, DC...) come between your regular titles. Rate 4-5 to start a collection; skip 3 in a row to leave it. At least 10 of every 34 titles are Hindi, Tamil or Telugu.",
+  "watched":    "Everything you've rated. Open a title to change its rating.",
+  "notwatched": "Titles you said you haven't seen. Open one to rate it, or send it to Watch later.",
+  "recs-new":   "New titles picked for you. The match % grows smarter with every rating you give.",
+  "recs-list":  "Your Watch later list, best match first. Watched one? Open it, rate it and press Watched.",
+  "add":        "Open any result to rate it, put it in Watch later, or add it to your Review queue."
 };
 
 // ---------- small helpers ----------
@@ -191,7 +200,7 @@ const startYear = (it) => parseInt(String(it.year || "").slice(0, 4), 10) || 0; 
 const isRecent = (it) => startYear(it) >= RECENT_FROM;
 // Rules for every set of 34:  17+ released after 2015,  5+ Tamil/Telugu/Hindi,  max 3 before 2000.
 const NEED_RECENT = Math.ceil(RECENT_SHARE * BATCH);   // 17
-const NEED_TTH = 5;
+const NEED_TTH = 10;
 const MAX_OLD = 3;
 const OLD_BEFORE = 2000;
 const OTHER_SLOTS = 8;                                  // max slots for other-Indian / international titles
@@ -253,7 +262,8 @@ function likedSeeds() {
   });
   return [...out];
 }
-function pickSeed() {
+function pickSeed(biasIn) {
+  if (biasIn && Math.random() < 0.7) return pick(SEEDS_IN);
   const r = Math.random();
   const liked = likedSeeds();
   if (liked.length && r < 0.2) return pick(liked);
@@ -309,7 +319,7 @@ async function fetchMoreTitles(want) {
     };
     const thisYear = new Date().getFullYear();
     while (!poolOk() && rounds++ < 90 && !omdbLimitHit) {
-      const term = pickSeed(), type = pick(types), page = 1 + Math.floor(Math.random() * 4);
+      const term = pickSeed(wantTTH && discover.pool.filter(typeOk).filter(isTTH).length < NEED_TTH + 3), type = pick(types), page = 1 + Math.floor(Math.random() * 4);
       const year = Math.random() < 0.65 ? RECENT_FROM + Math.floor(Math.random() * (thisYear - RECENT_FROM + 1)) : 0;
       const key = `${term}|${type}|${page}|${year}`;
       if (discover.usedSearch.has(key)) continue;
@@ -567,17 +577,20 @@ async function getOtt(item) {
 }
 function fillOtt() {
   document.querySelectorAll("[data-ott]").forEach(async (el) => {
-    const item = catalog.find(c => c.id === el.dataset.ott);
+    const item = catalog.find(c => c.id === el.dataset.ott) || (modal && modal.item.id === el.dataset.ott ? modal.item : null);
     if (item) el.textContent = await getOtt(item);
   });
 }
 
-// ---------- TABS / FILTER ----------
+// ---------- TABS / FILTER / SEARCH BAR ----------
+function setActiveTab(tab) {
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+}
 document.querySelectorAll(".tab").forEach(btn => {
   btn.onclick = () => {
     currentTab = btn.dataset.tab;
     batchTotal = 0; shown = PAGE;
-    document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b === btn));
+    setActiveTab(currentTab);
     render();
   };
 });
@@ -589,64 +602,115 @@ document.querySelectorAll(".seg").forEach(btn => {
     render();
   };
 });
+document.getElementById("sort").onchange = (e) => { sortMode = e.target.value; shown = PAGE; render(); };
+document.getElementById("top-search-form").onsubmit = (e) => {
+  e.preventDefault();
+  const q = document.getElementById("top-search").value.trim();
+  if (!q) return;
+  closeModal();
+  currentTab = "add"; shown = PAGE;
+  setActiveTab("add");
+  render();
+  doSearch(q);
+};
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modal) closeModal(); });
 const passes = (item) => filter === "all" || item.type === filter;
 
+const LEVEL_EVERY = 20;          // every 20 ratings = one level
+const LEVEL_NAMES = ["Newcomer", "Movie Buff", "Cinephile", "Critic", "Connoisseur", "Legend"];
 function updateCounts() {
-  const w = catalog.filter(c => state.status[c.id] === "watched").length;
-  const n = catalog.filter(c => state.status[c.id] === "notwatched").length;
+  const n = (st) => catalog.filter(c => state.status[c.id] === st).length;
+  const w = n("watched"), nw = n("notwatched");
   document.querySelector('[data-count="watched"]').textContent = w || "";
-  document.querySelector('[data-count="notwatched"]').textContent = n || "";
+  document.querySelector('[data-count="notwatched"]').textContent = nw || "";
+  const rated = Object.keys(state.status).filter(k => state.status[k] === "watched").length;
+  const lv = Math.floor(rated / LEVEL_EVERY) + 1;
+  const into = rated % LEVEL_EVERY;
+  document.getElementById("lvl-name").textContent = `Level ${lv} · ${LEVEL_NAMES[Math.min(lv - 1, LEVEL_NAMES.length - 1)]}`;
+  document.getElementById("lvl-pct").textContent = Math.round(into / LEVEL_EVERY * 100) + "%";
+  document.getElementById("lvl-bar").style.width = Math.round(into / LEVEL_EVERY * 100) + "%";
+  document.getElementById("lvl-sub").textContent = `${rated} rated · ${LEVEL_EVERY - into} more to reach level ${lv + 1}`;
 }
 
 // ---------- ACTIONS ----------
-// Only called when the user presses "Watched" WITH stars chosen.
-async function markWatched(id, stars, fromList) {
+// Last Review action, so "Undo" can put it back exactly as it was.
+function snapshot(id) {
+  lastAction = { id, status: state.status[id], rating: state.ratings[id], meta: state.meta[id],
+    fr: JSON.stringify(state.fr), frSkips: Object.assign({}, frSkips), skipped: Object.assign({}, skipped), frKey: currentFrKey };
+}
+async function undoLast() {
+  const a = lastAction;
+  if (!a) return;
+  lastAction = null;
+  if (a.status === undefined) delete state.status[a.id]; else state.status[a.id] = a.status;
+  if (a.rating === undefined) delete state.ratings[a.id]; else state.ratings[a.id] = a.rating;
+  if (a.meta === undefined) delete state.meta[a.id]; else state.meta[a.id] = a.meta;
+  state.fr = JSON.parse(a.fr);
+  frSkips = a.frSkips; skipped = a.skipped;
+  reviewCurrent = a.id; currentFrKey = a.frKey; pending = { id: a.id, stars: 0 };
+  render();
+  await saveState();
+  toast("Undone - rate it again");
+}
+function ensureCatalog(item) {
+  if (!catalog.some(c => c.id === item.id)) catalog.unshift(item);
+}
+// Only called when the user presses "Watched" WITH a rating chosen.
+async function markWatched(id, stars, fromList, related) {
+  if (!fromList) snapshot(id);
+  const wasFr = !fromList && currentFrKey;
   state.status[id] = "watched";
   state.ratings[id] = stars;
   remember(id);
   const started = stars >= 4 ? likeTrigger(id) : null;     // liked it -> its franchise comes next
-  frSkips = { key: null, n: 0 };
+  if (wasFr) frSkips = { key: null, n: 0 };
   delete listPending[id];
-  if (!fromList) { pending = { id: null, stars: 0 }; reviewCurrent = null; }
+  if (!fromList || reviewCurrent === id) { pending = { id: null, stars: 0 }; reviewCurrent = null; currentFrKey = null; }
   render();                       // show the next title straight away
   await saveState();
-  toast(started ? `Saved ${stars} stars - up next: ${frLabel(started)}` : `Saved: ${stars} star${stars > 1 ? "s" : ""} - ${LABELS[stars]}`);
+  toast(started ? `Saved: ${LABELS[stars]} - up next: ${frLabel(started)}` : `Saved: ${LABELS[stars]} (${stars}/5)`);
+  if (related && stars >= 4) {
+    const it = catalog.find(c => c.id === id);
+    if (it) fetchRelated(it).then(n => {
+      if (!n) return;
+      toast(`Found ${n} related titles for you`);
+      if (currentTab === "review" || currentTab === "recs-new") render();
+    });
+  }
 }
-// "Not Watched" saves only the status. Any star choice is thrown away.
-async function markNotWatched(id) {
-  state.status[id] = "notwatched";
+// "Haven't Seen" and "Watch later" save only a status. Any rating choice is thrown away.
+async function setStatusOnly(id, status, msg, fromList) {
+  if (!fromList) snapshot(id);
+  const wasFr = !fromList && currentFrKey;
+  state.status[id] = status;
   delete state.ratings[id];
   remember(id);
-  frSkips = { key: null, n: 0 };
-  pending = { id: null, stars: 0 };
-  reviewCurrent = null;
+  delete listPending[id];
+  if (wasFr) frSkips = { key: null, n: 0 };
+  if (!fromList || reviewCurrent === id) { pending = { id: null, stars: 0 }; reviewCurrent = null; currentFrKey = null; }
   render();
   await saveState();
-  toast("Added to your Not Watched list");
+  toast(msg);
 }
+const markNotWatched = (id, fromList) => setStatusOnly(id, "notwatched", "Added to Haven't Seen", fromList);
+const markLater = (id, fromList) => setStatusOnly(id, "later", "Added to Watch later", fromList);
 // Skip saves nothing at all.
 function skip(id) {
+  snapshot(id);
   skipped[id] = true;
   pending = { id: null, stars: 0 };
   reviewCurrent = null;
-  if (currentFrKey) {
-    // count skips in a row inside the same franchise
-    frSkips = { key: currentFrKey, n: frSkips.key === currentFrKey ? frSkips.n + 1 : 1 };
+  const key = currentFrKey;
+  currentFrKey = null;
+  if (key) {
+    // count skips in a row inside the same franchise (other titles in between do not reset it)
+    frSkips = { key, n: frSkips.key === key ? frSkips.n + 1 : 1 };
     if (frSkips.n >= SKIPS_TO_LEAVE) {
-      const name = frLabel(currentFrKey);
-      leaveFranchise(currentFrKey);
+      const name = frLabel(key);
+      leaveFranchise(key);
       toast(`Skipped the ${name} collection - moving on to the next one`);
     }
-  } else {
-    frSkips = { key: null, n: 0 };
   }
-  render();
-}
-// Change the rating of something already in the Watched list.
-async function changeRating(id, stars) {
-  state.ratings[id] = stars;
-  await saveState();
-  toast(`Rating updated to ${stars}`);
   render();
 }
 async function moveBack(id) {
@@ -667,8 +731,8 @@ async function moveBack(id) {
 }
 
 // ---------- RECOMMENDATION ENGINE ----------
-// Your star ratings are the taste signal:
-//   5 stars = strong match (+2.5), 4 = +1.5, 3 = +0.5, 2 = -0.5, 1 = -1.5.
+// Your ratings are the taste signal (3 = neutral):
+//   5 = strong match (+2.5), 4 = +1.5, 3 = +0.5, 2 = -0.5, 1 = -1.5.
 // Every genre / language / type you watched collects those points,
 // then each title is scored against that profile.
 function profile() {
@@ -691,11 +755,61 @@ function scoreItem(item, p) {
   s += LANG_BONUS[langTier(item)];                 // English/Tamil/Telugu/Hindi first
   const imdb = parseFloat(item.rating);
   if (!isNaN(imdb)) s += imdb * 0.15;              // quality counts too
+  if (relatedBoost.has(item.id)) s += 3;           // suggested because you liked something similar
   return s;
 }
 function ranked(list) {
   const p = profile();
   return list.map(i => ({ i, s: scoreItem(i, p) })).sort((a, b) => b.s - a.s).map(x => x.i);
+}
+// "87% Match": the score squeezed into 35-99
+function matchPct(item, p) {
+  return Math.max(35, Math.min(99, Math.round(68 + 30 * Math.tanh((scoreItem(item, p) - 4.5) / 4))));
+}
+
+// ---------- RELATED TITLES (learn from what you rate) ----------
+// After you rate something 4-5 (from Search or a title pop-up) we look for more like it:
+// same genres / language, plus sequels. Found titles get a boost in Review and Top Matches.
+const GENRE_SEEDS = { Action: ["fury", "strike", "warrior", "mission"], Adventure: ["quest", "journey", "island"],
+  Animation: ["toy", "adventure", "magic"], Comedy: ["wedding", "party", "funny"], Crime: ["crime", "gangster", "police"],
+  Drama: ["life", "story", "family"], Fantasy: ["magic", "dragon", "kingdom"], Horror: ["haunted", "evil", "ghost"],
+  Mystery: ["mystery", "secret", "murder"], Romance: ["love", "heart", "wedding"], "Sci-Fi": ["space", "alien", "galaxy"],
+  Thriller: ["killer", "murder", "night"], War: ["war", "soldier"], Biography: ["life", "story"], Family: ["family", "adventure"],
+  Musical: ["music", "song"], Sport: ["champion", "match"] };
+async function fetchRelated(seed) {
+  if (omdbLimitHit) return 0;
+  const known = new Set([...catalog.map(c => c.id), ...Object.keys(state.status)]);
+  const gs = (seed.genre || "").split(",").map(g => g.trim()).filter(Boolean);
+  const terms = [];
+  const base = baseName(seed.title);
+  if (base.replace(/[^a-z]/gi, "").length >= 5) terms.push(base);
+  gs.slice(0, 3).forEach(g => { if (GENRE_SEEDS[g]) terms.push(pick(GENRE_SEEDS[g])); });
+  if (isTTH(seed)) terms.push(pick(SEEDS_IN));
+  const found = [];
+  for (const term of [...new Set(terms)].slice(0, 4)) {
+    if (omdbLimitHit) break;
+    let d;
+    try { d = await omdb({ s: term, page: 1 + Math.floor(Math.random() * 2) }); } catch (e) { continue; }
+    if (d.Response !== "True") continue;
+    const cands = d.Search.filter(x => (x.Type === "movie" || x.Type === "series") && x.Poster && x.Poster !== "N/A"
+      && !known.has(x.imdbID) && !discover.tried.has(x.imdbID)).slice(0, 8);
+    cands.forEach(x => discover.tried.add(x.imdbID));
+    const details = await Promise.all(cands.map(x => fetchTitle(x.imdbID)));
+    for (const it of details) {
+      if (!it || known.has(it.id) || !qualifies(it)) continue;
+      known.add(it.id);
+      found.push(it);
+    }
+  }
+  const sg = new Set(gs);
+  const sim = (it) => (it.genre || "").split(",").map(g => g.trim()).filter(g => sg.has(g)).length * 2
+    + (it.lang && it.lang === seed.lang ? 1 : 0);
+  const p = profile();
+  const top = found.filter(it => sim(it) >= 2)
+    .map(it => ({ it, s: sim(it) + scoreItem(it, p) * 0.3 }))
+    .sort((a, b) => b.s - a.s).slice(0, 8).map(x => x.it);
+  top.forEach(it => { catalog.push(it); relatedBoost.add(it.id); });
+  return top.length;
 }
 
 // ---------- DRAWING ----------
@@ -705,263 +819,282 @@ function googleLink(item) {
 }
 function posterUrl(item) {
   return item.poster ||
-    `https://placehold.co/400x600/141a3d/eef0ff?text=${encodeURIComponent(item.title)}`;
+    `https://placehold.co/400x600/171c2b/f1f3fb?text=${encodeURIComponent(item.title)}`;
 }
+// Rating bubbles (Awful / Meh / Okay / Good / Amazing) = the 1-5 ratings.
+const BUB = ["", "\u{1F616}", "\u{1F610}", "\u{1F642}", "\u{1F600}", "\u{1F929}"];
 function starsHtml(id, current, mode) {
   let h = `<div class="stars" data-id="${esc(id)}" data-mode="${mode}">`;
-  for (let s = 1; s <= 5; s++) h += `<span data-s="${s}" class="${s <= current ? "on" : ""}">★</span>`;
+  for (let s = 1; s <= 5; s++) h += `<span data-s="${s}" data-e="${BUB[s]}" data-l="${LABELS[s]}" class="b${s}${s === current ? " on" : ""}"></span>`;
   return h + "</div>";
 }
-const typeChip = (t) => t === "series" ? `${ic("tv")}Series` : `${ic("film")}Movie`;
-// One card layout used everywhere, so alignment is identical on every page.
-function card(item, actionsHtml, opts) {
-  opts = opts || {};
-  const cls = opts.review ? "card review" : "card";
-  const clamp = (c) => (opts.review ? "" : " " + c);
-  return `
-    <article class="${cls}">
-      <div class="poster">
-        <img src="${esc(posterUrl(item))}" alt="${esc(item.title)} poster" loading="lazy">
-        <span class="chip type">${typeChip(item.type)}</span>
-        <span class="chip imdb">★ ${esc(item.rating)}</span>
-      </div>
-      <div class="body">
-        <h3 class="title${clamp("clamp-title")}" title="${esc(item.title)}">${esc(item.title)} <small>(${esc(item.year)})</small></h3>
-        <p class="genre">${esc(item.genre)}${item.lang ? " • " + esc(item.lang) : ""}</p>
-        ${item.plot ? `<p class="desc${clamp("clamp-desc")}">${esc(item.plot)}</p>` : ""}
-        ${item.cast ? `<p class="cast${clamp("clamp-cast")}"><b>Cast:</b> ${esc(item.cast)}</p>` : ""}
-        <p class="ott"><b>Watch on:</b> <span data-ott="${esc(item.id)}">Checking...</span></p>
-        <div class="actions">
-          ${actionsHtml || ""}
-          <a class="google" href="${googleLink(item)}" target="_blank" rel="noopener">Find on Google${ic("external", "")}</a>
-        </div>
-      </div>
-    </article>`;
-}
+const typeLabel = (t) => t === "series" ? "Series" : "Movie";
 const emptyBox = (icon, text, extra) =>
   `<div class="empty"><span class="empty-ico">${ic(icon, icon === "loader" ? "spin" : "")}</span>${text}${extra || ""}</div>`;
 
+// A poster tile (click = open the detail pop-up)
+function tile(item, p) {
+  const st = state.status[item.id], r = state.ratings[item.id];
+  let m;
+  if (st === "watched") m = `<span class="m rated">★ ${r || "-"}/5 ${esc(LABELS[r] || "")}</span>`;
+  else if (st === "notwatched") m = `<span class="m seen">Haven't seen</span>`;
+  else m = `<span class="m">${matchPct(item, p)}% Match${st === "later" ? ` <span class="seen">· Later</span>` : ""}</span>`;
+  return `<button class="tile" data-open="${esc(item.id)}">
+      <div class="poster"><img src="${esc(posterUrl(item))}" alt="${esc(item.title)} poster" loading="lazy">
+        <span class="chip type">${typeLabel(item.type)}</span></div>
+      <div class="meta"><div class="t" title="${esc(item.title)}">${esc(item.title)}</div>${m}</div>
+    </button>`;
+}
+function detailsHtml(item) {
+  return `<p class="genre">${esc(item.genre)}${item.lang ? " • " + esc(item.lang) : ""}</p>
+    ${item.plot ? `<p>${esc(item.plot)}</p>` : ""}
+    ${item.cast ? `<p><b>Cast:</b> ${esc(item.cast)}</p>` : ""}
+    <p><b>Watch on:</b> <span data-ott="${esc(item.id)}">Checking...</span></p>
+    <a class="google" href="${googleLink(item)}" target="_blank" rel="noopener">Find on Google${ic("external", "")}</a>`;
+}
+function sortItems(items, p, byRating) {
+  const arr = items.slice();
+  if (sortMode === "imdb") return arr.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
+  if (sortMode === "new") return arr.sort((a, b) => startYear(b) - startYear(a));
+  if (byRating) return arr.sort((a, b) => (state.ratings[b.id] || 0) - (state.ratings[a.id] || 0));
+  return ranked(arr);
+}
+function frInfo(key) {
+  const mem = frMembers[key];
+  if (!mem) return null;
+  return { key, left: mem.filter(i => !state.status[i.id]).length, total: mem.length };
+}
+
 function render() {
   const grid = document.getElementById("grid");
-  document.getElementById("filters").classList.toggle("hidden", currentTab === "add");
+  const isReview = currentTab === "review", isAdd = currentTab === "add";
+  document.getElementById("hero").classList.toggle("hidden", isReview);
+  document.getElementById("hero-title").textContent = TAB_TITLES[currentTab] || "";
   document.getElementById("tab-info").textContent = TAB_INFO[currentTab] || "";
+  document.getElementById("filters").classList.toggle("hidden", isAdd);
+  document.getElementById("sort-wrap").classList.toggle("hidden", isReview || isAdd);
+  document.getElementById("controls").classList.toggle("hidden", isAdd);
   updateCounts();
 
-  if (currentTab === "add") { renderAdd(grid); return; }
+  if (isAdd) { renderAdd(grid); return; }
 
-  // ----- REVIEW: one title at a time, endless -----
-  if (currentTab === "review") {
+  // ----- KEEP RATING: one title at a time, endless -----
+  if (isReview) {
     const all = catalog.filter(passes);
     const list = all.filter(i => !state.status[i.id] && !skipped[i.id]);
+    const fs = franchiseStep();                      // liked a franchise? that comes next
+    if (list.length <= 5 && !(fs && fs.loading)) refill();   // running low? fetch the next 34 quietly
 
-    const fs = franchiseStep();                      // liked a franchise? that comes first
-    // running low? quietly fetch the next 34 in the background
-    if (list.length <= 5 && !(fs && fs.loading)) refill();
-    if (fs && fs.loading) {
-      grid.innerHTML = emptyBox("loader", `Loading the ${esc(frLabel(fs.loading))} collection...`);
-      return;
-    }
-
-    if (!list.length) {
-      if (discover.loading) {
-        grid.innerHTML = emptyBox("loader", `Finding your next ${BATCH} titles...`);
-      } else if (omdbLimitHit) {
-        grid.innerHTML = emptyBox("alert", "The free daily OMDb limit has been reached.<br>New titles will load again tomorrow. Meanwhile, check <b>Discover</b> or <b>Watch Next</b>.");
-      } else {
-        grid.innerHTML = emptyBox("alert", "Couldn't find more titles right now.<br>Check your connection and try again.",
-          `<br><button class="btn primary" id="retry-btn">Try again</button>`);
-        document.getElementById("retry-btn").onclick = () => { discover.dry = false; render(); };
-      }
-      return;
-    }
-    if (list.length > batchTotal) batchTotal = list.length;
     let item = list.find(i => i.id === reviewCurrent);
-    let frNow = null;
-    currentFrKey = null;
-    if (fs && fs.item) {
-      // FRANCHISE MODE: overrides every other rule
-      item = fs.item; frNow = fs; reviewCurrent = item.id;
-      currentFrKey = fs.key; sinceFranchise = 0;
-    } else if (!item) {
-      // NORMAL MODE: best match for your taste, kept inside the set rules:
-      //   17 of 34 after 2015 | 5 of 34 Tamil/Telugu/Hindi | max 3 of 34 before 2000
-      const prof = profile();
-      let cands = list.map(i => ({ i, s: scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) }))
-                      .sort((a, b) => b.s - a.s);
-      if (cands[0].s < 1000) {                       // (titles you added via Search & Add jump the queue)
-        if (win.old >= MAX_OLD) {
-          const young = cands.filter(x => !isOld(x.i));
-          if (young.length) cands = young;
-        }
-        const pos = win.total + 1;
-        const needT = win.tth < Math.ceil(NEED_TTH * pos / BATCH);
-        const needR = win.recent < Math.ceil(NEED_RECENT * pos / BATCH);
-        cands = cands.map(x => ({ i: x.i, s: x.s + (needT && isTTH(x.i) ? 100 : 0) + (needR && isRecent(x.i) ? 100 : 0) }))
-                     .sort((a, b) => b.s - a.s);
+    const pos = win.total + 1;
+    const needT = filter !== "series" && win.tth < Math.ceil(NEED_TTH * pos / BATCH);
+    if (!item) {
+      if (fs && fs.loading) {
+        grid.innerHTML = emptyBox("loader", `Loading the ${esc(frLabel(fs.loading))} collection...`);
+        return;
       }
-      item = cands[0].i;
-      sinceFranchise++;
+      if (!list.length) {
+        if (discover.loading) {
+          grid.innerHTML = emptyBox("loader", `Finding your next ${BATCH} titles...`);
+        } else if (omdbLimitHit) {
+          grid.innerHTML = emptyBox("alert", "The free daily OMDb limit has been reached.<br>New titles will load again tomorrow. Meanwhile, check <b>Top Matches</b> or <b>Watch later</b>.");
+        } else {
+          grid.innerHTML = emptyBox("alert", "Couldn't find more titles right now.<br>Check your connection and try again.",
+            `<br><button class="btn primary" id="retry-btn">Try again</button>`);
+          document.getElementById("retry-btn").onclick = () => { discover.dry = false; render(); };
+        }
+        return;
+      }
+      const prof = profile();
+      const sc = (i) => scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0);
+      // MINIMUM 10 of every 34 are Hindi / Tamil / Telugu - this beats the franchise rule too
+      let tthPick = null;
+      if (needT) {
+        const t = list.filter(i => isTTH(i) && !(fs && fs.key && franchiseOf(i) === fs.key))
+          .map(i => ({ i, s: sc(i) })).sort((a, b) => b.s - a.s);
+        if (t.length) tthPick = t[0].i;
+      }
+      if (tthPick) {
+        item = tthPick; currentFrKey = null; sinceFranchise++;
+      } else if (fs && fs.item) {
+        item = fs.item; currentFrKey = fs.key; sinceFranchise = 0;       // FRANCHISE MODE
+      } else {
+        // NORMAL MODE: best match for your taste, kept inside the set rules:
+        //   17 of 34 after 2015 | 10 of 34 Tamil/Telugu/Hindi | max 3 of 34 before 2000
+        let cands = list.map(i => ({ i, s: sc(i) })).sort((a, b) => b.s - a.s);
+        if (cands[0].s < 1000) {                     // (titles you added via Search & Add jump the queue)
+          if (win.old >= MAX_OLD) {
+            const young = cands.filter(x => !isOld(x.i));
+            if (young.length) cands = young;
+          }
+          const needR = win.recent < Math.ceil(NEED_RECENT * pos / BATCH);
+          cands = cands.map(x => ({ i: x.i, s: x.s + (needR && isRecent(x.i) ? 100 : 0) }))
+                       .sort((a, b) => b.s - a.s);
+        }
+        item = cands[0].i; currentFrKey = null; sinceFranchise++;
+      }
       win.total++;
       if (isRecent(item)) win.recent++;
       if (isTTH(item)) win.tth++;
       if (isOld(item)) win.old++;
       if (win.total >= BATCH) win = { total: 0, recent: 0, tth: 0, old: 0 };
       reviewCurrent = item.id;
+      // need a Hindi/Tamil/Telugu title but none is left in the queue: fetch more
+      if (needT && !tthPick && !list.some(isTTH)) refill();
     }
+    if (list.length > batchTotal) batchTotal = list.length;
     if (pending.id !== item.id) pending = { id: item.id, stars: 0 };
+    const frNow = currentFrKey ? frInfo(currentFrKey) : null;
     const reviewedTotal = Object.keys(state.status).length;
     const pct = frNow ? Math.round((frNow.total - frNow.left) / frNow.total * 100)
-                      : Math.round((batchTotal - list.length) / batchTotal * 100);
-    const leftTxt = frNow ? `<span>${esc(frLabel(frNow.key))} collection</span><span>${frNow.left} left in this collection</span>`
+                      : Math.round((batchTotal - list.length) / Math.max(batchTotal, 1) * 100);
+    const leftTxt = frNow ? `<span>${frNow.left} left in this collection</span>`
                           : `<span>${reviewedTotal} reviewed in total</span><span>${list.length} left in this set</span>`;
+    const skipHint = frNow ? (frSkips.key === frNow.key && frSkips.n >= 1
+      ? `Skip ${SKIPS_TO_LEAVE - frSkips.n} more in a row to leave this collection.`
+      : `Skip ${SKIPS_TO_LEAVE} in a row to leave this collection.`) : "";
     grid.innerHTML = `
       <div class="progress">
         <div class="progress-text">${leftTxt}</div>
         <div class="bar"><i style="width:${pct}%"></i></div>
       </div>
-      ${card(item, `
-        <div class="rate-box">
-          <span class="rate-label">Have you watched it? Rate it first (required for Watched):</span>
-          ${starsHtml(item.id, pending.stars, "pending")}
-          <span class="rate-text" id="rate-text">${LABELS[pending.stars] || ""}</span>
+      ${frNow ? `<div class="frchip">${ic("film")}${esc(frLabel(frNow.key))} collection</div>` : ""}
+      <div class="rv">
+        <div class="rv-card">
+          <img src="${esc(posterUrl(item))}" alt="${esc(item.title)} poster">
+          <div class="ov"><h2>${esc(item.title)}</h2><p>${esc(item.year)} • ${typeLabel(item.type)} • ★ ${esc(item.rating)}</p></div>
         </div>
-        <div class="btn-row">
-          <button class="btn green" data-act="watched">${ic("check")}Watched</button>
-          <button class="btn red" data-act="notwatched">${ic("x")}Not Watched</button>
-          <button class="btn ghost" data-act="skip">Skip</button>
+        <div class="rv-panel">
+          <div class="box rate-box">
+            <p class="rv-q">Seen it? How was it?</p>
+            ${starsHtml(item.id, pending.stars, "pending")}
+            <span class="rate-text" id="rate-text">${LABELS[pending.stars] || ""}</span>
+            <button class="btn green big" data-act="watched">${ic("check")}Watched</button>
+            <div class="btn-row">
+              <button class="btn red" data-act="notwatched">${ic("x")}Haven't Seen</button>
+              <button class="btn ghost" data-act="later">${ic("bookmark")}Watch later</button>
+            </div>
+            <div class="btn-row">
+              <button class="btn ghost" data-act="skip">Skip</button>
+              <button class="btn ghost" data-act="undo" ${lastAction ? "" : "disabled"}>${ic("undo")}Undo</button>
+            </div>
+            <p class="hint">Your rating is saved only when you press Watched.${skipHint ? "<br>" + skipHint : ""}</p>
+          </div>
+          <div class="box details">${detailsHtml(item)}</div>
         </div>
-        <p class="hint">Stars are saved only when you press Watched.</p>
-        ${frNow ? `<p class="hint">${frSkips.key === frNow.key && frSkips.n >= 1
-          ? "Skip once more to leave this collection."
-          : `Skip ${SKIPS_TO_LEAVE} in a row to leave this collection.`}</p>` : ""}`, { review: true })}`;
+      </div>`;
     wire(item);
     fillOtt();
     return;
   }
 
-  // ----- LISTS -----
-  let items = [];
-  let empty = emptyBox("film", "Nothing here yet.");
-  let kind = "";
-
+  // ----- LISTS (poster grids) -----
+  const p = profile();
+  let items = [], empty = emptyBox("film", "Nothing here yet."), byRating = false;
   if (currentTab === "watched") {
     items = catalog.filter(i => passes(i) && state.status[i.id] === "watched");
-    empty = emptyBox("film", "You haven't marked anything as Watched yet.<br>Head to <b>Review</b> to start.");
-    kind = "watched";
+    empty = emptyBox("film", "You haven't rated anything yet.<br>Tap <b>Keep Rating</b> to start.");
+    byRating = true;
   }
   if (currentTab === "notwatched") {
     items = catalog.filter(i => passes(i) && state.status[i.id] === "notwatched");
-    empty = emptyBox("x", "Your Not Watched list is empty.<br>Titles you mark as Not Watched show up here.");
-    kind = "notwatched";
+    empty = emptyBox("x", "Nothing here yet.<br>Titles you mark <b>Haven't Seen</b> show up here.");
   }
   if (currentTab === "recs-new") {
-    items = ranked(catalog.filter(i => passes(i) && !state.status[i.id]));
-    empty = emptyBox("sparkles", "No unseen titles right now.<br>Open <b>Review</b> to load a fresh set.");
-    kind = "recs";
+    items = catalog.filter(i => passes(i) && !state.status[i.id]);
+    empty = emptyBox("sparkles", "No new titles right now.<br>Tap <b>Keep Rating</b> to load a fresh set.");
   }
   if (currentTab === "recs-list") {
-    items = ranked(catalog.filter(i => passes(i) && state.status[i.id] === "notwatched"));
-    empty = emptyBox("bookmark", "Mark some titles as Not Watched first.<br>They will be ranked here by your taste.");
-    kind = "recs";
+    items = catalog.filter(i => passes(i) && state.status[i.id] === "later");
+    empty = emptyBox("bookmark", "Your Watch later list is empty.<br>Press <b>Watch later</b> on any title in Keep Rating or in a title's pop-up.");
   }
-
   if (!items.length) { grid.innerHTML = empty; return; }
 
   const hasTaste = Object.keys(state.ratings).length > 0;
-  const note = (kind === "recs" && !hasTaste)
-    ? `<div class="notice">${ic("bulb")}<span>Rate a few titles (Watched + stars) so these picks match your taste. Right now they are sorted by IMDb rating.</span></div>` : "";
-
-  const visible = items.slice(0, shown);
-  const watchBox = (id) => `<div class="rate-box"><span class="rate-label">Seen it now? Rate it, then press Watched</span>${starsHtml(id, listPending[id] || 0, "list")}<span class="rate-text">${LABELS[listPending[id] || 0] || ""}</span></div>
-                 <button class="btn green small" data-watch-list="${esc(id)}">${ic("check")}Watched</button>`;
-  grid.innerHTML = note + `<div class="grid">` + visible.map(i => {
-    let actions = "";
-    if (kind === "recs" && currentTab === "recs-list") {
-      actions = watchBox(i.id);
-    } else if (kind === "watched") {
-      actions = `<div class="rate-box"><span class="rate-label">Your rating (tap to change)</span>${starsHtml(i.id, state.ratings[i.id] || 0, "edit")}</div>
-                 <button class="btn ghost small" data-back="${esc(i.id)}">${ic("undo")}Move back to Review</button>`;
-    } else if (kind === "notwatched") {
-      actions = watchBox(i.id) + `
-                 <button class="btn ghost small" data-back="${esc(i.id)}">${ic("undo")}Move back to Review</button>`;
-    }
-    return card(i, actions);
-  }).join("") + `</div>` +
-  (items.length > shown
-    ? `<div class="more"><button class="btn ghost" id="more-btn">Show more (${items.length - shown} left)</button></div>` : "");
+  const note = (!hasTaste && (currentTab === "recs-new" || currentTab === "recs-list"))
+    ? `<div class="notice">${ic("bulb")}<span>Rate a few titles so the match % fits your taste. Right now it leans on IMDb ratings.</span></div>` : "";
+  const sorted = sortItems(items, p, byRating);
+  const visible = sorted.slice(0, shown);
+  grid.innerHTML = note + `<div class="grid">${visible.map(i => tile(i, p)).join("")}</div>` +
+    (sorted.length > shown
+      ? `<div class="more"><button class="btn ghost" id="more-btn">Show more (${sorted.length - shown} left)</button></div>` : "");
   const more = document.getElementById("more-btn");
   if (more) more.onclick = () => { shown += PAGE; render(); };
-  wire(null);
-  fillOtt();
+  wireTiles(grid);
+}
+function wireTiles(root) {
+  root.querySelectorAll("[data-open]").forEach(b => {
+    b.onclick = () => {
+      const it = catalog.find(c => c.id === b.dataset.open);
+      if (it) openDetail(it);
+    };
+  });
 }
 
-// ---------- BUTTONS ON CARDS ----------
-function wire(item) {
-  // star rows
-  document.querySelectorAll(".stars").forEach(row => {
+// ---------- RATING BUBBLES ----------
+function wireStars(root) {
+  root.querySelectorAll(".stars").forEach(row => {
     const spans = [...row.querySelectorAll("span")];
     const mode = row.dataset.mode;
-    const paint = (n, cls) => spans.forEach((sp, idx) => sp.classList.toggle(cls, idx < n));
+    const paint = (n, cls) => spans.forEach((sp, idx) => sp.classList.toggle(cls, idx === n - 1));
+    const txt = () => row.parentElement.querySelector(".rate-text");
     spans.forEach(sp => {
       const n = parseInt(sp.dataset.s, 10);
       sp.onmouseenter = () => paint(n, "hov");
       sp.onclick = () => {
         if (mode === "pending") {
-          // only remember the choice on screen - NOTHING is saved yet
-          pending.stars = n;
+          pending.stars = n;                 // only remembered on screen - NOTHING is saved yet
           paint(n, "on");
-          const t = document.getElementById("rate-text");
-          if (t) t.textContent = LABELS[n];
+          if (txt()) txt().textContent = LABELS[n];
+          if (TAP_TO_SAVE) markWatched(row.dataset.id, n);
         } else if (mode === "list") {
-          // Watch Next / Not Watched cards: remember the stars on screen only, saved when you press Watched
           listPending[row.dataset.id] = n;
           paint(n, "on");
-          const t = row.parentElement.querySelector(".rate-text");
-          if (t) t.textContent = LABELS[n];
+          if (txt()) txt().textContent = LABELS[n];
+        } else if (mode === "modal") {
+          modal.stars = n;
+          paint(n, "on");
+          if (txt()) txt().textContent = LABELS[n];
         } else {
-          changeRating(row.dataset.id, n);
+          changeRatingQuiet(row.dataset.id, n);
         }
       };
     });
     row.onmouseleave = () => paint(0, "hov");
   });
+}
+async function changeRatingQuiet(id, stars) {
+  state.ratings[id] = stars;
+  await saveState();
+  toast(`Rating updated: ${LABELS[stars]}`);
+  render();
+}
+const shakeRow = (root) => {
+  const row = root.querySelector(".stars");
+  if (row) { row.classList.remove("shake"); void row.offsetWidth; row.classList.add("shake"); }
+};
 
-  document.querySelectorAll("[data-watch-list]").forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.watchList;
-      const n = listPending[id] || 0;
-      if (!n) {                                        // stars are compulsory for Watched
-        const row = b.closest(".actions").querySelector(".stars");
-        if (row) { row.classList.remove("shake"); void row.offsetWidth; row.classList.add("shake"); }
-        toast("Pick your stars first - how much did you like it?");
-        return;
-      }
-      b.disabled = true;
-      markWatched(id, n, true);
-    };
-  });
-
-  document.querySelectorAll("[data-back]").forEach(b => {
-    b.onclick = () => moveBack(b.dataset.back);
-  });
-
+// ---------- BUTTONS ON THE REVIEW CARD ----------
+function wire(item) {
+  wireStars(document.getElementById("grid"));
   if (!item) return;
   document.querySelectorAll("[data-act]").forEach(b => {
     b.onclick = () => {
       const act = b.dataset.act;
       if (act === "watched") {
-        if (!pending.stars) {
-          // stars are compulsory for Watched
-          const row = document.querySelector('.stars[data-mode="pending"]');
-          if (row) { row.classList.remove("shake"); void row.offsetWidth; row.classList.add("shake"); }
-          toast("Pick your stars first - how much did you like it?");
+        if (!pending.stars) {                         // a rating is compulsory for Watched
+          shakeRow(document.getElementById("grid"));
+          toast("Pick a rating first - how was it?");
           return;
         }
         b.disabled = true;
         markWatched(item.id, pending.stars);
       } else if (act === "notwatched") {
-        b.disabled = true;
-        markNotWatched(item.id);
+        b.disabled = true; markNotWatched(item.id);
+      } else if (act === "later") {
+        b.disabled = true; markLater(item.id);
+      } else if (act === "undo") {
+        undoLast();
       } else {
         skip(item.id);
       }
@@ -969,57 +1102,117 @@ function wire(item) {
   });
 }
 
-// ---------- SEARCH & ADD ----------
+// ---------- DETAIL POP-UP (rate any title right here) ----------
+function openDetail(item) {
+  modal = { item, stars: state.status[item.id] === "watched" ? (state.ratings[item.id] || 0) : 0 };
+  drawModal();
+}
+function closeModal() {
+  modal = null;
+  const m = document.getElementById("modal");
+  m.classList.add("hidden");
+  m.innerHTML = "";
+}
+function drawModal() {
+  if (!modal) return;
+  const it = modal.item, st = state.status[it.id];
+  const m = document.getElementById("modal");
+  m.classList.remove("hidden");
+  m.innerHTML = `
+    <div class="modal-back" data-close></div>
+    <div class="modal-box" role="dialog" aria-label="${esc(it.title)}">
+      <button class="modal-x" data-close aria-label="Close">&times;</button>
+      <div class="modal-poster"><img src="${esc(posterUrl(it))}" alt="${esc(it.title)} poster"></div>
+      <div class="modal-body">
+        <h2>${esc(it.title)} <small>(${esc(it.year)})</small></h2>
+        <div class="facts"><span class="fact gold">★ ${esc(it.rating)}</span><span class="fact">${typeLabel(it.type)}</span>
+          ${st === "watched" ? `<span class="fact">You: ${esc(LABELS[state.ratings[it.id]] || "")}</span>` : ""}
+          ${st === "later" ? `<span class="fact">In Watch later</span>` : ""}
+          ${st === "notwatched" ? `<span class="fact">Haven't seen</span>` : ""}</div>
+        <div class="details">${detailsHtml(it)}</div>
+        <div class="box rate-box">
+          <span class="rate-label">${st === "watched" ? "Change your rating, then press Watched" : "Seen it? Rate it, then press Watched"}</span>
+          ${starsHtml(it.id, modal.stars, "modal")}
+          <span class="rate-text">${LABELS[modal.stars] || ""}</span>
+          <button class="btn green big" data-m="watched">${ic("check")}Watched</button>
+          <div class="btn-row">
+            <button class="btn red" data-m="notwatched">${ic("x")}Haven't Seen</button>
+            <button class="btn ghost" data-m="later">${ic("bookmark")}Watch later</button>
+          </div>
+          <div class="btn-row">
+            ${st ? `<button class="btn ghost" data-m="back">${ic("undo")}Move back to Review</button>`
+                 : `<button class="btn ghost" data-m="queue">${ic("plus")}Add to Review queue</button>`}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  m.querySelectorAll("[data-close]").forEach(b => { b.onclick = closeModal; });
+  wireStars(m);
+  m.querySelectorAll("[data-m]").forEach(b => {
+    b.onclick = async () => {
+      const act = b.dataset.m, it2 = modal.item;
+      if (act === "watched") {
+        if (!modal.stars) { shakeRow(m); toast("Pick a rating first - how was it?"); return; }
+        ensureCatalog(it2);
+        const n = modal.stars;
+        closeModal();
+        markWatched(it2.id, n, true, true);
+      } else if (act === "notwatched") {
+        ensureCatalog(it2); closeModal(); markNotWatched(it2.id, true);
+      } else if (act === "later") {
+        ensureCatalog(it2); closeModal(); markLater(it2.id, true);
+      } else if (act === "back") {
+        closeModal(); moveBack(it2.id);
+      } else if (act === "queue") {
+        if (!state.custom.includes(it2.id)) state.custom.push(it2.id);
+        ensureCatalog(it2);
+        b.disabled = true;
+        await saveState();
+        toast("Added to the front of your Review queue");
+        closeModal();
+        render();
+      }
+    };
+  });
+  fillOtt();      // streaming info is looked up only when you open a title (saves Watchmode credits)
+}
+
+// ---------- SEARCH (top bar) ----------
 function renderAdd(grid) {
-  grid.innerHTML = `
-    <div class="searchbar">
-      <input id="search-box" placeholder="Type a movie or series name, e.g. Kantara">
-      <button id="search-btn" class="btn primary">${ic("search")}Search</button>
-    </div>
-    <div id="search-results"></div>`;
-  const go = () => doSearch(document.getElementById("search-box").value.trim());
-  document.getElementById("search-btn").onclick = go;
-  document.getElementById("search-box").onkeydown = (e) => { if (e.key === "Enter") go(); };
-  document.getElementById("search-box").focus();
+  grid.innerHTML = `<div id="search-results">${emptyBox("search", "Type a movie or series name in the search bar at the top and press Enter.")}</div>`;
 }
 async function doSearch(q) {
   const out = document.getElementById("search-results");
-  if (!q) return;
+  if (!out || !q) return;
   out.innerHTML = emptyBox("loader", "Searching...");
   try {
     const d = await omdb({ s: q });
     if (d.Response !== "True") { out.innerHTML = emptyBox("search", `No results (${esc(d.Error || "try another name")}).`); return; }
     const hits = d.Search.filter(x => x.Type === "movie" || x.Type === "series");
+    const p = profile();
     out.innerHTML = `<div class="grid">` + hits.map(h => {
-      const have = catalog.some(c => c.id === h.imdbID);
+      const st = state.status[h.imdbID];
       const poster = h.Poster && h.Poster !== "N/A" ? h.Poster
-        : `https://placehold.co/400x600/141a3d/eef0ff?text=${encodeURIComponent(h.Title)}`;
-      return `<article class="card">
-        <div class="poster"><img src="${esc(poster)}" alt="" loading="lazy">
-          <span class="chip type">${typeChip(h.Type)}</span></div>
-        <div class="body">
-          <h3 class="title clamp-title">${esc(h.Title)} <small>(${esc(h.Year)})</small></h3>
-          <div class="actions">
-            ${have ? `<div class="hint">${ic("check")}Already in your list</div>`
-                   : `<button class="btn primary" data-add="${esc(h.imdbID)}">${ic("plus")}Add to my list</button>`}
-          </div>
-        </div>
-      </article>`;
+        : `https://placehold.co/400x600/171c2b/f1f3fb?text=${encodeURIComponent(h.Title)}`;
+      const tag = st === "watched" ? `<span class="m rated">★ ${state.ratings[h.imdbID] || "-"}/5 Rated</span>`
+        : st === "later" ? `<span class="m seen">In Watch later</span>`
+        : st === "notwatched" ? `<span class="m seen">Haven't seen</span>`
+        : `<span class="m">Tap to rate</span>`;
+      return `<button class="tile" data-search="${esc(h.imdbID)}">
+        <div class="poster"><img src="${esc(poster)}" alt="" loading="lazy"><span class="chip type">${typeLabel(h.Type)}</span></div>
+        <div class="meta"><div class="t" title="${esc(h.Title)}">${esc(h.Title)}</div>
+          <div class="seen" style="font-size:12px">${esc(h.Year)}</div>${tag}</div></button>`;
     }).join("") + `</div>`;
-    out.querySelectorAll("[data-add]").forEach(b => {
+    out.querySelectorAll("[data-search]").forEach(b => {
       b.onclick = async () => {
-        b.disabled = true; b.textContent = "Adding...";
-        const id = b.dataset.add;
-        const item = await fetchTitle(id);
-        if (!item) { b.textContent = "Could not add"; return; }
-        if (!state.custom.includes(id)) state.custom.push(id);
-        if (!catalog.some(c => c.id === id)) catalog.unshift(item);   // goes to the FRONT of Review
-        await saveState();
-        b.innerHTML = `${ic("check")}Added - open Review`;
-        toast("Added to the front of your Review list");
+        const id = b.dataset.search;
+        const item = catalog.find(c => c.id === id) || await fetchTitle(id);
+        if (!item) { toast("Could not load that title - try again"); return; }
+        openDetail(item);
       };
     });
   } catch (e) {
     out.innerHTML = emptyBox("alert", "Search failed. Check your internet connection.");
   }
 }
+setActiveTab("review");

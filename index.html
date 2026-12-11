@@ -60,38 +60,59 @@
   <!-- ================= MAIN APP ================= -->
   <div id="app-screen" class="hidden">
     <header class="topbar">
-      <div class="wrap topbar-in">
+      <div class="topbar-in">
         <div class="logo"><img class="logo-img" src="favicon.svg" alt=""><span>CineMatch</span></div>
+        <form id="top-search-form" class="topsearch" autocomplete="off">
+          <svg class="ico"><use href="#i-search"/></svg>
+          <input id="top-search" type="search" placeholder="Search any movie or series to rate it...">
+        </form>
         <button id="logout-btn" class="btn ghost small">Log Out</button>
       </div>
     </header>
 
-    <main class="wrap">
-      <div class="controls">
-        <nav id="tabs" class="tabs">
-          <button class="tab active" data-tab="review"><svg class="ico"><use href="#i-target"/></svg>Review</button>
-          <button class="tab" data-tab="watched"><svg class="ico"><use href="#i-check"/></svg>Watched <span class="count" data-count="watched"></span></button>
-          <button class="tab" data-tab="notwatched"><svg class="ico"><use href="#i-x"/></svg>Not Watched <span class="count" data-count="notwatched"></span></button>
-          <button class="tab" data-tab="recs-new"><svg class="ico"><use href="#i-sparkles"/></svg>Discover</button>
-          <button class="tab" data-tab="recs-list"><svg class="ico"><use href="#i-bookmark"/></svg>Watch Next</button>
-          <button class="tab" data-tab="add"><svg class="ico"><use href="#i-search"/></svg>Search &amp; Add</button>
-        </nav>
-        <div id="filters" class="segmented" role="group" aria-label="Filter by type">
-          <button class="seg active" data-filter="all">All</button>
-          <button class="seg" data-filter="movie">Movies</button>
-          <button class="seg" data-filter="series">Series</button>
+    <div class="layout">
+      <aside class="side">
+        <div class="level">
+          <div class="lvl-row"><b id="lvl-name">Level 1</b><span id="lvl-pct">0%</span></div>
+          <div class="bar"><i id="lvl-bar"></i></div>
+          <small id="lvl-sub">Rate titles to level up</small>
         </div>
-      </div>
-      <p id="tab-info" class="tab-info"></p>
+        <button class="tab keep" data-tab="review"><svg class="ico"><use href="#i-target"/></svg>Keep Rating</button>
+        <p class="side-h">My Library</p>
+        <nav id="tabs" class="nav">
+          <button class="tab" data-tab="recs-new"><svg class="ico"><use href="#i-sparkles"/></svg>Top Matches</button>
+          <button class="tab" data-tab="recs-list"><svg class="ico"><use href="#i-bookmark"/></svg>Watch Next</button>
+          <button class="tab" data-tab="watched"><svg class="ico"><use href="#i-check"/></svg>Rated <span class="count" data-count="watched"></span></button>
+          <button class="tab" data-tab="notwatched"><svg class="ico"><use href="#i-x"/></svg>Haven't Seen <span class="count" data-count="notwatched"></span></button>
+        </nav>
+      </aside>
 
-      <div id="grid"></div>
-    </main>
-
-    <footer class="footer">
-      <div class="wrap">CineMatch &middot; Titles &amp; ratings from OMDb &middot; Streaming info from Watchmode</div>
-    </footer>
+      <main class="content">
+        <section id="hero" class="hero">
+          <h1 id="hero-title"></h1>
+          <p id="tab-info" class="tab-info"></p>
+        </section>
+        <div id="controls" class="controls">
+          <div id="filters" class="segmented" role="group" aria-label="Filter by type">
+            <button class="seg active" data-filter="all">Movies &amp; TV</button>
+            <button class="seg" data-filter="movie">Movies</button>
+            <button class="seg" data-filter="series">Series</button>
+          </div>
+          <label id="sort-wrap" class="sortwrap">Sort
+            <select id="sort">
+              <option value="match">Best match</option>
+              <option value="imdb">IMDb rating</option>
+              <option value="new">Newest</option>
+            </select>
+          </label>
+        </div>
+        <div id="grid"></div>
+        <footer class="footer">CineMatch &middot; Titles &amp; ratings from OMDb &middot; Streaming info from Watchmode</footer>
+      </main>
+    </div>
   </div>
 
+  <div id="modal" class="modal hidden"></div>
   <div id="toast" class="toast" role="status"></div>
 
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
