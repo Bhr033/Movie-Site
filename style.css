@@ -236,3 +236,16 @@ a.google:hover { background: var(--card2); color: #fff; }
   .sortwrap { margin-left: 0; }
   .stars span::before { width: 46px; height: 46px; font-size: 22px; }
 }
+
+/* ---------- import ---------- */
+.import { margin-top: 6px; width: 100%; }
+.modal-box.imp { grid-template-columns: 1fr; max-width: 680px; }
+.imp .box { display: flex; flex-direction: column; gap: 10px; }
+.imp details { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; background: var(--bg2); }
+.imp summary { cursor: pointer; font-weight: 700; font-size: 14px; }
+.imp ol { margin: 10px 0 2px; padding-left: 20px; font-size: 13.5px; color: #d4d8f5; display: flex; flex-direction: column; gap: 4px; }
+.imp textarea { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg2);
+  color: var(--text); font: inherit; font-size: 14px; resize: vertical; outline: none; }
+.imp textarea:focus { border-color: var(--accent); }
+.imp input[type=file] { padding: 10px; font-size: 13px; }
+.imp #imp-status { white-space: normal; line-height: 1.5; }

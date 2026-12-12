@@ -1,4 +1,4 @@
-CINEMATCH UPDATE - new Taste-style look
+CINEMATCH UPDATE - Import watch history (on top of the Taste-style look)
 =======================================
 
 Files in this zip (upload ALL of them):
@@ -38,3 +38,15 @@ TAP_TO_SAVE (false; set true to save as soon as you tap a bubble).
 
 NOTE: OMDb's free key allows about 1000 requests per day. The site tells you if
 the limit is reached.
+
+NEW: IMPORT WATCH HISTORY
+- Sidebar button "Import watch history" + new "My History" page.
+- Netflix: Account > your profile > Viewing activity > Download all (CSV), then
+  choose that file in the Import window.
+- Prime Video: website only (amazon.in > Prime Video > gear icon > Settings >
+  Watch history). Select the list, copy, paste into the Import box.
+- JioHotstar, ZEE5, SonyLIV and others have no download or full history page.
+  Type or paste the titles you remember (one per line, e.g. Kantara (2022)).
+- Imported titles come FIRST in Keep Rating. Rate them there or in My History.
+- OMDb allows about 1000 lookups a day: big lists are matched in chunks of 150;
+  press the button again to continue (progress is saved in your account).

@@ -7,7 +7,7 @@ const db = firebase.firestore();
 let user = null;
 // status: { imdbID: "watched" | "notwatched" }   ratings: { imdbID: 1-5 }
 // meta: small saved copy of each reviewed title, so it never disappears from your lists
-let state = { status: {}, ratings: {}, custom: [], meta: {}, fr: { order: [], done: [], skipped: [] } };
+let state = { status: {}, ratings: {}, custom: [], meta: {}, fr: { order: [], done: [], skipped: [] }, imp: { queue: [], ids: [], meta: {} } };
 let catalog = [];
 let currentTab = "review";
 let filter = "all";
@@ -38,7 +38,7 @@ const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${nam
 
 const TAB_TITLES = {
   "review": "Keep Rating", "watched": "Rated", "notwatched": "Haven't Seen",
-  "recs-new": "Top Matches", "recs-list": "Watch later", "add": "Search results"
+  "recs-new": "Top Matches", "recs-list": "Watch later", "add": "Search results", "hist": "My History"
 };
 const TAB_INFO = {
   "review":     "Rate what you've seen. Popular collections (Marvel, DC...) come between your regular titles. Rate 4-5 to start a collection; skip 3 in a row to leave it. At least 10 of every 34 titles are Hindi, Tamil or Telugu.",
@@ -46,6 +46,7 @@ const TAB_INFO = {
   "notwatched": "Titles you said you haven't seen. Open one to rate it, or send it to Watch later.",
   "recs-new":   "New titles picked for you. The match % grows smarter with every rating you give.",
   "recs-list":  "Your Watch later list, best match first. Watched one? Open it, rate it and press Watched.",
+  "hist":       "Titles you imported from your OTT watch history. Open one to rate it. These also come first in Keep Rating.",
   "add":        "Open any result to rate it, put it in Watch later, or add it to your Review queue."
 };
 
@@ -104,6 +105,9 @@ async function loadState() {
     state.fr = (d.fr && Array.isArray(d.fr.order))
       ? { order: d.fr.order, done: d.fr.done || [], skipped: d.fr.skipped || [] }
       : { order: [], done: [], skipped: [] };
+    state.imp = (d.imp && Array.isArray(d.imp.queue))
+      ? { queue: d.imp.queue, ids: d.imp.ids || [], meta: d.imp.meta || {} }
+      : { queue: [], ids: [], meta: {} };
   } catch (e) {
     toast("Could not load saved data - check the Firestore rules");
   }
@@ -175,9 +179,9 @@ async function fetchTitle(id) {
 }
 async function loadCatalog() {
   // newest searched titles first, then your built-in list, then anything you reviewed earlier
-  const ids = [...new Set([...[...(state.custom || [])].reverse(), ...TITLES, ...Object.keys(state.status)])];
+  const ids = [...new Set([...[...(state.custom || [])].reverse(), ...state.imp.ids, ...TITLES, ...Object.keys(state.status)])];
   const results = await Promise.all(ids.map(async (id) =>
-    readCache(id) || state.meta[id] || await fetchTitle(id)));
+    readCache(id) || state.meta[id] || state.imp.meta[id] || await fetchTitle(id)));
   catalog = results.filter(Boolean);
   seedFranchises();      // titles you already rated 4-5 stars start their franchise
 }
@@ -613,7 +617,7 @@ document.getElementById("top-search-form").onsubmit = (e) => {
   render();
   doSearch(q);
 };
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && modal) closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.getElementById("modal").classList.contains("hidden")) closeModal(); });
 const passes = (item) => filter === "all" || item.type === filter;
 
 const LEVEL_EVERY = 20;          // every 20 ratings = one level
@@ -623,6 +627,8 @@ function updateCounts() {
   const w = n("watched"), nw = n("notwatched");
   document.querySelector('[data-count="watched"]').textContent = w || "";
   document.querySelector('[data-count="notwatched"]').textContent = nw || "";
+  const hn = state.imp.ids.filter(id => !state.status[id]).length;
+  document.querySelector('[data-count="hist"]').textContent = hn || "";
   const rated = Object.keys(state.status).filter(k => state.status[k] === "watched").length;
   const lv = Math.floor(rated / LEVEL_EVERY) + 1;
   const into = rated % LEVEL_EVERY;
@@ -906,7 +912,8 @@ function render() {
         return;
       }
       const prof = profile();
-      const sc = (i) => scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0);
+      const histSet = new Set(state.imp.ids);
+      const sc = (i) => scoreItem(i, prof) + (state.custom.includes(i.id) ? 1000 : 0) + (histSet.has(i.id) ? 2000 : 0);
       // MINIMUM 10 of every 34 are Hindi / Tamil / Telugu - this beats the franchise rule too
       let tthPick = null;
       if (needT) {
@@ -916,6 +923,10 @@ function render() {
       }
       if (tthPick) {
         item = tthPick; currentFrKey = null; sinceFranchise++;
+      } else if (list.some(i => histSet.has(i.id))) {
+        // WHAT YOU ALREADY WATCHED (imported from your OTT history) comes first
+        item = list.filter(i => histSet.has(i.id)).map(i => ({ i, s: sc(i) })).sort((a, b) => b.s - a.s)[0].i;
+        currentFrKey = null; sinceFranchise++;
       } else if (fs && fs.item) {
         item = fs.item; currentFrKey = fs.key; sinceFranchise = 0;       // FRANCHISE MODE
       } else {
@@ -958,6 +969,7 @@ function render() {
         <div class="progress-text">${leftTxt}</div>
         <div class="bar"><i style="width:${pct}%"></i></div>
       </div>
+      ${state.imp.ids.includes(item.id) ? `<div class="frchip">${ic("tv")}From your watch history</div>` : ""}
       ${frNow ? `<div class="frchip">${ic("film")}${esc(frLabel(frNow.key))} collection</div>` : ""}
       <div class="rv">
         <div class="rv-card">
@@ -1003,6 +1015,11 @@ function render() {
   if (currentTab === "recs-new") {
     items = catalog.filter(i => passes(i) && !state.status[i.id]);
     empty = emptyBox("sparkles", "No new titles right now.<br>Tap <b>Keep Rating</b> to load a fresh set.");
+  }
+  if (currentTab === "hist") {
+    const hs = new Set(state.imp.ids);
+    items = catalog.filter(i => passes(i) && hs.has(i.id) && !state.status[i.id]);
+    empty = emptyBox("tv", "Nothing waiting to be rated.<br>Press <b>Import watch history</b> in the sidebar to add titles you watched.");
   }
   if (currentTab === "recs-list") {
     items = catalog.filter(i => passes(i) && state.status[i.id] === "later");
@@ -1216,3 +1233,176 @@ async function doSearch(q) {
   }
 }
 setActiveTab("review");
+
+// ---------- IMPORT WHAT YOU WATCHED (Netflix file or pasted titles) ----------
+function csvRows(text) {
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cur); cur = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cur); rows.push(row); row = []; cur = ""; }
+    else cur += c;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+const SEASONISH = /^(season|series|part|volume|vol\.?|chapter|book|limited series|miniseries|collection)\b/i;
+const EP_TAIL = /[\s:\-\u2013|,]+(?:s\d{1,2}\s*[:.\-]?\s*e\d{1,3}|season\s*\d+.*|episode\s*\d+.*|ep\.?\s*\d+.*)\s*$/i;
+// "Dark: Season 1: Secrets" -> series "Dark";  "Kantara (2022)" -> movie-or-series "Kantara", year 2022
+function classifyTitle(raw) {
+  let s = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!s || s.length > 140) return null;
+  if (/^[\d\/\-.:, ]+$/.test(s)) return null;                         // a date or number on its own
+  if (/^(continue watching|watch history|resume|watched|today|yesterday|earlier|history)\b/i.test(s) && s.length < 25) return null;
+  let year = null, type = null;
+  const ym = /\((\d{4})\)\s*$/.exec(s);
+  if (ym) { year = ym[1]; s = s.replace(ym[0], "").trim(); }
+  const parts = s.split(":").map(x => x.trim());
+  if (parts.length >= 2 && SEASONISH.test(parts[1])) { s = parts[0]; type = "series"; }
+  else { const m = EP_TAIL.exec(s); if (m) { s = s.slice(0, m.index).trim(); type = "series"; } }
+  s = s.replace(/^[\s\-\u2022*\d.]+(?=[A-Za-z])/, m => /^\d/.test(m.trim()) ? m : "").replace(/[\s\-\u2013|:]+$/, "").trim();
+  if (s.length < 2) return null;
+  return { n: s, y: year, t: type };
+}
+function parseImport(text) {
+  let raws = [];
+  const first = (text.split(/\r?\n/)[0] || "").toLowerCase();
+  if (/(^|,)\s*"?title"?\s*(,|$)/.test(first) && first.includes(",")) {      // Netflix "Title,Date" file
+    const rows = csvRows(text), ti = rows[0].map(x => x.trim().toLowerCase()).indexOf("title");
+    raws = rows.slice(1).map(r => r[ti >= 0 ? ti : 0]);
+  } else {
+    raws = text.split(/\r?\n/).map(l => l.split("\t")[0]);
+  }
+  const map = new Map();
+  raws.forEach(r => {
+    const c = classifyTitle(r);
+    if (!c) return;
+    const k = norm(c.n) + "|" + (c.y || "");
+    const e = map.get(k);
+    if (e) { e.c++; if (c.t) e.t = c.t; } else map.set(k, { n: c.n, y: c.y, t: c.t, c: 1 });
+  });
+  return [...map.values()];
+}
+async function importLookup(e) {
+  const ck = "imp_" + norm(e.n) + "_" + (e.y || "") + "_" + (e.t || "");
+  let cached = null;
+  try { cached = localStorage.getItem(ck); } catch (x) { /* ignore */ }
+  if (cached === "-") return null;
+  if (cached) { const it = await fetchTitle(cached); if (it) return it; }
+  let it = null;
+  try {
+    const prm = { t: e.n };
+    if (e.y) prm.y = e.y;
+    if (e.t) prm.type = e.t;
+    const d = await omdb(prm);
+    if (d.Response === "True" && d.Type !== "episode") {
+      const a = norm(e.n), b = norm(d.Title);
+      if (a === b || a.includes(b) || b.includes(a)) { it = shape(d); writeCache(it.id, it); }
+    }
+    if (!it && !omdbLimitHit) {
+      const sp = { s: e.n };
+      if (e.t) sp.type = e.t;
+      const sd = await omdb(sp);
+      if (sd.Response === "True") {
+        const h = sd.Search.find(x => (x.Type === "movie" || x.Type === "series") && norm(x.Title) === norm(e.n));
+        if (h) it = await fetchTitle(h.imdbID);
+      }
+    }
+  } catch (x) { /* ignore */ }
+  if (!omdbLimitHit) { try { localStorage.setItem(ck, it ? it.id : "-"); } catch (x) { /* ignore */ } }
+  return it;
+}
+const importMissed = [];
+async function runImport(onProgress) {
+  const q = state.imp.queue, LIMIT = 150;
+  let processed = 0, matched = 0, already = 0, batches = 0;
+  while (q.length && processed < LIMIT && !omdbLimitHit) {
+    const batch = q.splice(0, 5);
+    const res = await Promise.all(batch.map(importLookup));
+    batch.forEach((e, i) => {
+      const it = res[i];
+      if (it) {
+        if (state.status[it.id]) already++;
+        else if (!state.imp.ids.includes(it.id)) { state.imp.ids.push(it.id); state.imp.meta[it.id] = compact(it); ensureCatalog(it); matched++; }
+      } else if (omdbLimitHit) q.unshift(e);
+      else importMissed.push(e.n);
+    });
+    processed += batch.length;
+    if (++batches % 4 === 0) await saveState();
+    if (onProgress) onProgress({ processed, matched, already, left: q.length });
+  }
+  await saveState();
+  return { processed, matched, already, left: q.length };
+}
+function openImport() {
+  modal = null;
+  const m = document.getElementById("modal");
+  m.classList.remove("hidden");
+  const left = state.imp.queue.length;
+  m.innerHTML = `
+    <div class="modal-back" data-close></div>
+    <div class="modal-box imp" role="dialog" aria-label="Import watch history">
+      <button class="modal-x" data-close aria-label="Close">&times;</button>
+      <div class="modal-body">
+        <h2>Import what you watched</h2>
+        <p class="tab-info">CineMatch can't log in to Netflix, Prime and the others, so you bring the list to it. Imported titles come <b>first</b> in Keep Rating and appear under <b>My History</b>. Nothing is saved as watched until you rate it and press Watched.</p>
+        <div class="box">
+          <b>Step 1: get your list from your OTT app</b>
+          <details open><summary>Netflix (a real download)</summary><ol>
+            <li>On a computer, open netflix.com and sign in.</li><li>Click your profile picture, then <b>Account</b>.</li>
+            <li>Under <b>Profile &amp; Parental Controls</b> click your profile name.</li><li>Click <b>Viewing activity</b>.</li>
+            <li>Scroll to the very bottom and click <b>Download all</b>. A file called NetflixViewingHistory.csv is saved.</li>
+            <li>Repeat for each profile you want to include.</li></ol></details>
+          <details><summary>Amazon Prime Video (copy and paste)</summary><ol>
+            <li>On a computer, open amazon.in and sign in.</li><li>Click the <b>Prime Video</b> tab at the top.</li>
+            <li>Click the gear icon (top right), then <b>Settings</b>. Enter your password if asked.</li>
+            <li>Click the <b>Watch history</b> tab.</li>
+            <li>Select the whole list with the mouse (or press Ctrl+A), press Ctrl+C, then paste it in the box below. It can be messy: CineMatch cleans it.</li>
+            <li>The Prime Video <i>app</i> does not show watch history, so use the website.</li></ol></details>
+          <details><summary>JioHotstar, ZEE5, SonyLIV, Aha, Sun NXT, MX Player, others</summary><ol>
+            <li>These apps do not offer a download or a full history page. The only list they show is <b>Continue Watching</b> (and your Watchlist).</li>
+            <li>Open the app or website, copy those titles by typing them, one per line, in the box below.</li>
+            <li>Tip: also type the movies and series you remember watching on them. Spelling does not need to be perfect.</li></ol></details>
+          <details><summary>Anything else (a list from memory)</summary><ol>
+            <li>Type one title per line. Add the year in brackets to be exact, for example: Kantara (2022)</li>
+            <li>Episode lines such as "Money Heist S2 E4" are merged into the series automatically.</li></ol></details>
+        </div>
+        <div class="box">
+          <b>Step 2: add it here</b>
+          <p class="hint" style="text-align:left">Choose the Netflix file:</p>
+          <input type="file" id="imp-file" accept=".csv,.txt,text/csv,text/plain">
+          <p class="hint" style="text-align:left">...or paste titles, one per line:</p>
+          <textarea id="imp-text" rows="6" placeholder="Kantara (2022)&#10;Money Heist&#10;Dark"></textarea>
+          <button class="btn primary big" id="imp-go">${left ? `Continue finding titles (${left} left)` : "Find my titles"}</button>
+          <div id="imp-status" class="hint" style="text-align:left"></div>
+        </div>
+      </div>
+    </div>`;
+  m.querySelectorAll("[data-close]").forEach(b => { b.onclick = closeModal; });
+  const st = document.getElementById("imp-status"), go = document.getElementById("imp-go");
+  go.onclick = async () => {
+    go.disabled = true;
+    let text = document.getElementById("imp-text").value;
+    const f = document.getElementById("imp-file").files[0];
+    if (f) { try { text += "\n" + await f.text(); } catch (e) { /* ignore */ } }
+    const found = parseImport(text);
+    const have = new Set(state.imp.queue.map(e => norm(e.n) + "|" + (e.y || "")));
+    found.forEach(e => { if (!have.has(norm(e.n) + "|" + (e.y || ""))) state.imp.queue.push(e); });
+    if (!state.imp.queue.length) { st.textContent = "I could not find any titles. Add a Netflix file or paste some titles."; go.disabled = false; return; }
+    if (omdbLimitHit) { await saveState(); st.textContent = `Saved ${state.imp.queue.length} titles. OMDb's daily limit is used up, so press this button again tomorrow.`; go.disabled = false; return; }
+    importMissed.length = 0;
+    st.textContent = `Found ${state.imp.queue.length} titles in your list. Matching them (this takes a minute)...`;
+    const r = await runImport(p => { st.textContent = `Matching... ${p.processed} done, ${p.matched} added, ${p.left} to go`; });
+    render();
+    let msg = `Done: ${r.matched} titles added to My History and Keep Rating.`;
+    if (r.already) msg += ` ${r.already} were already rated.`;
+    if (importMissed.length) msg += ` Not found (${importMissed.length}): ${importMissed.slice(0, 12).join(", ")}${importMissed.length > 12 ? "..." : ""}`;
+    if (r.left) msg += ` ${r.left} more are waiting: press the button again to continue (OMDb allows about 1000 lookups a day).`;
+    st.textContent = msg;
+    go.textContent = r.left ? `Continue finding titles (${r.left} left)` : "Find my titles";
+    go.disabled = false;
+  };
+}
+document.getElementById("import-btn").onclick = openImport;
