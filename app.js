@@ -89,16 +89,32 @@ auth.onAuthStateChanged(async (u) => {
     await loadCatalog();
     render();
   } else {
+    if (stopSync) { stopSync(); stopSync = null; }
     document.getElementById("login-screen").classList.remove("hidden");
     document.getElementById("app-screen").classList.add("hidden");
   }
 });
 
 // ---------- SAVE / LOAD (Firebase, per user) ----------
-async function loadState() {
-  try {
-    const doc = await db.collection("users").doc(user.uid).get();
-    const d = doc.exists ? doc.data() : {};
+let stopSync = null;   // live link to your account, so website and app stay the same
+function loadState() {
+  if (stopSync) stopSync();
+  return new Promise((ready) => {
+    let first = true;
+    stopSync = db.collection("users").doc(user.uid).onSnapshot(async (doc) => {
+      if (!first && doc.metadata.hasPendingWrites) return;   // our own save
+      applyState(doc.exists ? doc.data() : {});
+      if (first) { first = false; ready(); return; }
+      lastAction = null;   // Undo must not bring back data older than the other device's
+      await loadCatalog();
+      render();
+    }, () => {
+      toast("Could not load saved data - check the Firestore rules");
+      ready();
+    });
+  });
+}
+function applyState(d) {
     state.status = d.status || {};
     state.ratings = d.ratings || {};
     state.custom = d.custom || [];
@@ -109,9 +125,6 @@ async function loadState() {
     state.imp = (d.imp && Array.isArray(d.imp.queue))
       ? { queue: d.imp.queue, ids: d.imp.ids || [], meta: d.imp.meta || {} }
       : { queue: [], ids: [], meta: {} };
-  } catch (e) {
-    toast("Could not load saved data - check the Firestore rules");
-  }
 }
 async function saveState() {
   try {
