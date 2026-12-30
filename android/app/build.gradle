@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.cinematch.app'
+    compileSdk 34
+    defaultConfig { applicationId 'com.cinematch.app'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+    sourceSets { main { assets.srcDirs += "$buildDir/web" } }
+}
+// Puts the website files (repo root) inside the app
+tasks.register('copyWeb', Copy) {
+    from("$rootDir/..") { include '*.html', '*.js', '*.css', '*.svg', '*.png', '*.ico' }
+    into "$buildDir/web"
+}
+preBuild.dependsOn 'copyWeb'

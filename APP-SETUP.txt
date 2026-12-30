@@ -1,0 +1,25 @@
+CINEMATCH ANDROID APP
+
+A. UPLOAD (once)
+1. Unzip. Go to https://github.com/Bhr033/Movie-Site > Add file > Upload files.
+2. Drag everything inside the folder (including "android" and ".github"). Commit.
+   If ".github" is missing after upload: Add file > Create new file, name it
+   .github/workflows/build-apk.yml and paste that file's contents. Commit.
+
+B. GET THE APP
+1. Open the Actions tab and wait for "Build APK" to turn green (or press Run workflow).
+2. On your phone, open the repository's Releases page and download CineMatch.apk.
+3. Open it and allow "Install unknown apps" when asked.
+
+C. TOKEN (in the app: top-right menu > GitHub settings)
+1. GitHub > Settings > Developer settings > Personal access tokens >
+   Fine-grained tokens > Generate new token.
+2. Repository access: Only select repositories > Movie-Site.
+3. Permissions > Repository permissions > Contents: Read-only.
+4. Copy the token, paste it in the app, Save. Never put it in the repository.
+
+D. AFTER CHANGING THE SITE
+Commit your change on GitHub, then tap "Update" in the app. No reinstall.
+
+Only changes inside "android" need a new APK. Uninstall the old app first,
+then install the new one and paste the token again. Your ratings are in Firebase.
