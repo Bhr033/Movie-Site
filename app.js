@@ -37,7 +37,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
 const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${name}"/></svg>`;
 
 const TAB_TITLES = {
-  "review": "Keep Rating", "watched": "Rated", "notwatched": "Haven't Seen",
+  "review": "Keep Rating", "watched": "Watch History", "notwatched": "Haven't Seen",
   "recs-new": "Top Matches", "recs-list": "Watch later", "add": "Search results", "hist": "My History", "never": "Never show again"
 };
 const TAB_INFO = {
@@ -1234,6 +1234,7 @@ async function doSearch(q) {
   out.innerHTML = emptyBox("loader", "Searching...");
   try {
     const d = await omdb({ s: q });
+    if (d.Response !== "True" && omdbLimitHit) { searchSaved(q, out); return; }
     if (d.Response !== "True") { out.innerHTML = emptyBox("search", `No results (${esc(d.Error || "try another name")}).`); return; }
     const hits = d.Search.filter(x => x.Type === "movie" || x.Type === "series");
     const p = profile();
@@ -1260,10 +1261,37 @@ async function doSearch(q) {
       };
     });
   } catch (e) {
-    out.innerHTML = emptyBox("alert", "Search failed. Check your internet connection.");
+    searchSaved(q, out);
   }
 }
 setActiveTab("review");
+
+// When OMDb can't answer (daily limit or no internet): search what's already in your account
+function searchSaved(q, out) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (t) => words.every(w => String(t || "").toLowerCase().includes(w));
+  const names = { watched: "Watch History", later: "Watch later", notwatched: "Haven't Seen", never: "Blocked" };
+  const found = [...new Set([...Object.keys(state.status), ...state.imp.ids])].map(id => {
+    const item = catalog.find(c => c.id === id) || state.meta[id] || state.imp.meta[id] || readCache(id);
+    const where = names[state.status[id]] || (state.imp.ids.includes(id) ? "My History" : "");
+    return item && where && hit(item.title) ? { item, where } : null;
+  }).filter(Boolean);
+  const unmatched = state.imp.queue.filter(e => hit(e.n));
+  const note = `<p class="tab-info">Online search isn't available (daily limit or no internet), so these are matches from your saved lists.</p>`;
+  if (!found.length && !unmatched.length) { out.innerHTML = note + emptyBox("search", "Nothing in your saved lists matches."); return; }
+  out.innerHTML = note + `<div class="grid">` + found.map(({ item, where }) => {
+    const poster = item.poster && item.poster !== "N/A" ? item.poster
+      : `https://placehold.co/400x600/171c2b/f1f3fb?text=${encodeURIComponent(item.title)}`;
+    return `<button class="tile" data-saved="${esc(item.id)}">
+      <div class="poster"><img src="${esc(poster)}" alt="" loading="lazy"><span class="chip type">${typeLabel(item.type)}</span></div>
+      <div class="meta"><div class="t" title="${esc(item.title)}">${esc(item.title)}</div>
+        <div class="seen" style="font-size:12px">${esc(item.year)}</div><span class="m seen">${where}</span></div></button>`;
+  }).join("") + `</div>` + (unmatched.length
+    ? `<p class="tab-info">Also in My History (not matched yet): ${unmatched.map(e => esc(e.n)).join(", ")}</p>` : "");
+  out.querySelectorAll("[data-saved]").forEach(b => {
+    b.onclick = () => openDetail(found.find(f => f.item.id === b.dataset.saved).item);
+  });
+}
 
 // ---------- IMPORT WHAT YOU WATCHED (Netflix file or pasted titles) ----------
 function csvRows(text) {
