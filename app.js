@@ -1465,3 +1465,32 @@ function openImport() {
   };
 }
 document.getElementById("import-btn").onclick = openImport;
+
+// ---------- BACK BUTTON + LOGO = HOME (Keep Rating) ----------
+const popupOpen = () => !document.getElementById("modal").classList.contains("hidden");
+const depthNow = () => (history.state && history.state.d) || 0;
+const depthWanted = () => (currentTab !== "review" ? 1 : 0) + (popupOpen() ? 1 : 0);
+let rewinding = false;
+
+// Keep one history step for "not on home" and one for "pop-up open", so Back has something to undo
+function syncBack() {
+  if (rewinding) return;
+  const want = depthWanted(), have = depthNow();
+  for (let d = have + 1; d <= want; d++) history.pushState({ d }, "");
+  if (want < have) { rewinding = true; history.go(want - have); }
+}
+function goHome() {
+  closeModal();
+  document.getElementById("top-search").value = "";
+  if (currentTab !== "review") document.querySelector('.tab[data-tab="review"]').click();
+  window.scrollTo(0, 0);
+}
+window.addEventListener("popstate", () => {
+  if (rewinding) { rewinding = false; syncBack(); return; }
+  if (popupOpen()) closeModal(); else goHome();
+});
+["click", "submit", "keydown"].forEach(t => document.addEventListener(t, () => setTimeout(syncBack)));
+
+const homeLogo = document.querySelector(".topbar .logo");
+homeLogo.style.cursor = "pointer";
+homeLogo.onclick = goHome;
