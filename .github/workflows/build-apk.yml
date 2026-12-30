@@ -1,0 +1,21 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['android/**', '.github/workflows/build-apk.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - run: gradle -p android assembleDebug
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk CineMatch.apk
+      - run: gh release create "apk-${{ github.run_number }}" CineMatch.apk --title "CineMatch app ${{ github.run_number }}" --notes "Download CineMatch.apk on your phone."
+        env:
+          GH_TOKEN: ${{ github.token }}
