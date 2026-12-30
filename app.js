@@ -38,7 +38,7 @@ const ic = (name, extra) => `<svg class="ico ${extra || ""}"><use href="#i-${nam
 
 const TAB_TITLES = {
   "review": "Keep Rating", "watched": "Rated", "notwatched": "Haven't Seen",
-  "recs-new": "Top Matches", "recs-list": "Watch later", "add": "Search results", "hist": "My History"
+  "recs-new": "Top Matches", "recs-list": "Watch later", "add": "Search results", "hist": "My History", "never": "Never show again"
 };
 const TAB_INFO = {
   "review":     "Rate what you've seen. Popular collections (Marvel, DC...) come between your regular titles. Rate 4-5 to start a collection; skip 3 in a row to leave it. At least 10 of every 34 titles are Hindi, Tamil or Telugu.",
@@ -47,6 +47,7 @@ const TAB_INFO = {
   "recs-new":   "New titles picked for you. The match % grows smarter with every rating you give.",
   "recs-list":  "Your Watch later list, best match first. Watched one? Open it, rate it and press Watched.",
   "hist":       "Titles you imported from your OTT watch history. Open one to rate it. These also come first in Keep Rating.",
+  "never":      "Titles you removed forever. They are never shown or suggested. Open one and press Unblock if you change your mind.",
   "add":        "Open any result to rate it, put it in Watch later, or add it to your Review queue."
 };
 
@@ -627,6 +628,8 @@ function updateCounts() {
   const w = n("watched"), nw = n("notwatched");
   document.querySelector('[data-count="watched"]').textContent = w || "";
   document.querySelector('[data-count="notwatched"]').textContent = nw || "";
+  const nv = catalog.filter(c => state.status[c.id] === "never").length;
+  document.querySelector('[data-count="never"]').textContent = nv || "";
   const hn = state.imp.ids.filter(id => !state.status[id]).length;
   document.querySelector('[data-count="hist"]').textContent = hn || "";
   const rated = Object.keys(state.status).filter(k => state.status[k] === "watched").length;
@@ -700,6 +703,8 @@ async function setStatusOnly(id, status, msg, fromList) {
 }
 const markNotWatched = (id, fromList) => setStatusOnly(id, "notwatched", "Added to Haven't Seen", fromList);
 const markLater = (id, fromList) => setStatusOnly(id, "later", "Added to Watch later", fromList);
+// "Never show again": status "never" keeps it out of Review, suggestions, franchises, searches for new titles - forever
+const markNever = (id, fromList) => setStatusOnly(id, "never", "Removed forever - it will never be shown or suggested again", fromList);
 // Skip saves nothing at all.
 function skip(id) {
   snapshot(id);
@@ -844,6 +849,7 @@ function tile(item, p) {
   let m;
   if (st === "watched") m = `<span class="m rated">★ ${r || "-"}/5 ${esc(LABELS[r] || "")}</span>`;
   else if (st === "notwatched") m = `<span class="m seen">Haven't seen</span>`;
+  else if (st === "never") m = `<span class="m seen">Blocked</span>`;
   else m = `<span class="m">${matchPct(item, p)}% Match${st === "later" ? ` <span class="seen">· Later</span>` : ""}</span>`;
   return `<button class="tile" data-open="${esc(item.id)}">
       <div class="poster"><img src="${esc(posterUrl(item))}" alt="${esc(item.title)} poster" loading="lazy">
@@ -990,6 +996,7 @@ function render() {
               <button class="btn ghost" data-act="skip">Skip</button>
               <button class="btn ghost" data-act="undo" ${lastAction ? "" : "disabled"}>${ic("undo")}Undo</button>
             </div>
+            <button class="btn ghost danger" data-act="never">${ic("x")}Never show this again</button>
             <p class="hint">Your rating is saved only when you press Watched.${skipHint ? "<br>" + skipHint : ""}</p>
           </div>
           <div class="box details">${detailsHtml(item)}</div>
@@ -1015,6 +1022,10 @@ function render() {
   if (currentTab === "recs-new") {
     items = catalog.filter(i => passes(i) && !state.status[i.id]);
     empty = emptyBox("sparkles", "No new titles right now.<br>Tap <b>Keep Rating</b> to load a fresh set.");
+  }
+  if (currentTab === "never") {
+    items = catalog.filter(i => passes(i) && state.status[i.id] === "never");
+    empty = emptyBox("x", "Nothing blocked.<br>Use <b>Never show this again</b> on any title to remove it forever.");
   }
   if (currentTab === "hist") {
     const hs = new Set(state.imp.ids);
@@ -1110,6 +1121,8 @@ function wire(item) {
         b.disabled = true; markNotWatched(item.id);
       } else if (act === "later") {
         b.disabled = true; markLater(item.id);
+      } else if (act === "never") {
+        b.disabled = true; markNever(item.id);
       } else if (act === "undo") {
         undoLast();
       } else {
@@ -1145,7 +1158,8 @@ function drawModal() {
         <div class="facts"><span class="fact gold">★ ${esc(it.rating)}</span><span class="fact">${typeLabel(it.type)}</span>
           ${st === "watched" ? `<span class="fact">You: ${esc(LABELS[state.ratings[it.id]] || "")}</span>` : ""}
           ${st === "later" ? `<span class="fact">In Watch later</span>` : ""}
-          ${st === "notwatched" ? `<span class="fact">Haven't seen</span>` : ""}</div>
+          ${st === "notwatched" ? `<span class="fact">Haven't seen</span>` : ""}
+          ${st === "never" ? `<span class="fact">Blocked: never shown</span>` : ""}</div>
         <div class="details">${detailsHtml(it)}</div>
         <div class="box rate-box">
           <span class="rate-label">${st === "watched" ? "Change your rating, then press Watched" : "Seen it? Rate it, then press Watched"}</span>
@@ -1157,9 +1171,10 @@ function drawModal() {
             <button class="btn ghost" data-m="later">${ic("bookmark")}Watch later</button>
           </div>
           <div class="btn-row">
-            ${st ? `<button class="btn ghost" data-m="back">${ic("undo")}Move back to Review</button>`
+            ${st ? `<button class="btn ghost" data-m="back">${ic("undo")}${st === "never" ? "Unblock (move back to Review)" : "Move back to Review"}</button>`
                  : `<button class="btn ghost" data-m="queue">${ic("plus")}Add to Review queue</button>`}
           </div>
+          ${st === "never" ? "" : `<button class="btn ghost danger" data-m="never">${ic("x")}Never show this again</button>`}
         </div>
       </div>
     </div>`;
@@ -1178,6 +1193,8 @@ function drawModal() {
         ensureCatalog(it2); closeModal(); markNotWatched(it2.id, true);
       } else if (act === "later") {
         ensureCatalog(it2); closeModal(); markLater(it2.id, true);
+      } else if (act === "never") {
+        ensureCatalog(it2); closeModal(); markNever(it2.id, true);
       } else if (act === "back") {
         closeModal(); moveBack(it2.id);
       } else if (act === "queue") {
@@ -1214,6 +1231,7 @@ async function doSearch(q) {
       const tag = st === "watched" ? `<span class="m rated">★ ${state.ratings[h.imdbID] || "-"}/5 Rated</span>`
         : st === "later" ? `<span class="m seen">In Watch later</span>`
         : st === "notwatched" ? `<span class="m seen">Haven't seen</span>`
+        : st === "never" ? `<span class="m seen">Blocked</span>`
         : `<span class="m">Tap to rate</span>`;
       return `<button class="tile" data-search="${esc(h.imdbID)}">
         <div class="poster"><img src="${esc(poster)}" alt="" loading="lazy"><span class="chip type">${typeLabel(h.Type)}</span></div>
